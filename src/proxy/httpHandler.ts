@@ -87,12 +87,17 @@ export function handleHttp(ctx: HttpHandlerCtx, req: IncomingMessage, res: Serve
         logger.info({ reqId, proxy: upstream.raw, target: targetKey, latency: dialLatency }, 'http upstream acquired');
         EventLog.safePush(el, { type: 'http', proxy: upstream.raw, target: targetKey, status: 'success', latency: dialLatency });
         let requestFailed = false;
+        let upstreamResponseFailed = false;
         let upstreamBytes = 0;
         let requestBodyBytes = 0;
         const startTime = Date.now();
         const markHttpFailure = (err?: unknown) => {
           if (requestFailed) return;
           requestFailed = true;
+          // A 5xx response already recorded this request's one health
+          // failure; a socket error/timeout/truncation after it must not
+          // record a second one and escalate the ban for the same request.
+          if (upstreamResponseFailed) return;
           ctx.health.recordFailure(upstream.raw, healthTarget, err || { message: 'http proxy error' }, config);
           const errMsg = err instanceof Error ? err.message : err ? String(err) : 'http proxy error';
           const errCode = err != null && typeof err === 'object' && 'code' in err ? String((err as Record<string, unknown>).code) : undefined;
@@ -138,19 +143,25 @@ export function handleHttp(ctx: HttpHandlerCtx, req: IncomingMessage, res: Serve
         const requestTarget = forwarded ? `http://${dialAuthority}${pathAndQuery}` : pathAndQuery;
         const reqLine = `${req.method} ${requestTarget} HTTP/1.1\r\nHost: ${targetUrl.host}\r\n${reqHeaderLines}${proxyAuthLine}Connection: close\r\n\r\n`;
         upSock.write(reqLine);
-        cancelTimeout = startSocketTimeout([upSock, req.socket], Math.max(config.timeout, 15000), config.upstreamIdleTimeout || config.timeout * 2, () => {
+        cancelTimeout = startSocketTimeout([upSock, req.socket], Math.max(config.timeout, 15000), config.upstreamIdleTimeout || config.timeout * 2, (phase) => {
           if (requestFailed) return;
           requestFailed = true;
-          ctx.health.recordFailure(upstream.raw, healthTarget, { message: 'upstream timeout' }, config);
-          logger.warn({ reqId, proxy: upstream.raw, target: targetKey }, 'upstream timeout');
-          EventLog.safePush(el, {
-            type: 'http',
-            proxy: upstream.raw,
-            target: targetKey,
-            status: 'failure',
-            error: 'upstream timeout',
-            errorClass: 'transient',
-          });
+          // A timeout before any response header counts against the proxy.
+          // After headers the peer already proved it works, and a 5xx already
+          // recorded its own failure, so idling out is a policy close rather
+          // than a health event (`phase === 'ttfb'` is exactly !headerParsed).
+          logger.warn({ reqId, proxy: upstream.raw, target: targetKey, phase }, 'upstream timeout');
+          if (!headerParsed) {
+            ctx.health.recordFailure(upstream.raw, healthTarget, { message: 'upstream timeout' }, config);
+            EventLog.safePush(el, {
+              type: 'http',
+              proxy: upstream.raw,
+              target: targetKey,
+              status: 'failure',
+              error: 'upstream timeout',
+              errorClass: 'transient',
+            });
+          }
           upSock.destroy();
           try {
             if (!res.writableEnded) {
@@ -196,7 +207,6 @@ export function handleHttp(ctx: HttpHandlerCtx, req: IncomingMessage, res: Serve
         let respBuf: Buffer = Buffer.alloc(0);
         let headerParsed = false;
         let statusCode = 0;
-        let upstreamResponseFailed = false;
         let responseIsChunked = false;
         let chunkedBodyDecoder: ReturnType<typeof createChunkedBodyDecoder> | undefined;
         let responseHasNoBody = false;
