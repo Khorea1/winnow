@@ -1,11 +1,10 @@
 name: Mutation
 
 # Mutation census for the pure security/health modules (see
-# stryker.config.mjs). Report-only for now: the baseline is ~76% and a full
-# run takes ~18 minutes with the command runner, so this is a weekly census
-# plus a PR run when the mutated modules or their tests change — not a
-# merge gate. Tighten thresholds.break in stryker.config.mjs once the
-# surviving mutants are triaged.
+# stryker.config.mjs). A full run takes ~18 minutes with the command runner,
+# so this is a weekly census plus a PR run when the mutated modules or their
+# tests change. The suite currently scores ~76%; thresholds.break fails the
+# run below 70%, so the census cannot silently regress to the 62% baseline.
 on:
   pull_request:
     paths:

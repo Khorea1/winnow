@@ -15,10 +15,14 @@ export default {
   coverageAnalysis: 'off',
   concurrency: 4,
   timeoutMS: 60000,
-  thresholds: { high: 90, low: 70, break: null },
+  // A 70% floor sits between the 62% baseline and the current ~76%, so the
+  // census cannot silently regress to the pre-test state.
+  thresholds: { high: 90, low: 70, break: 70 },
   // TypeScript 7 removed APIs Stryker's sandbox preprocessors rely on
   // (ts.parseConfigFileTextToJson); mutate in place and skip type-check
-  // disabling. tsx transpiles without type checking anyway.
+  // disabling. tsx transpiles without type checking anyway. scripts/mutation.mjs
+  // (npm run test:mutation) snapshots and restores the mutate targets so a
+  // killed run cannot leave mutated code in the tree.
   inPlace: true,
   disableTypeChecks: false,
 };
