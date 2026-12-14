@@ -194,6 +194,7 @@ export class HealthStore extends EventEmitter {
     err: unknown,
     config: { maxFatalErrors: number; fatalBanMs: number; banBaseMs: number; banMultiplier: number; banMaxMs: number },
     now = Date.now(),
+    preclassified?: 'fatal' | 'transient',
   ) {
     if (!this._data.has(proxy) && this._tombstones.has(proxy)) return; // stale event after delete()
     this._tombstones.delete(proxy);
@@ -201,7 +202,7 @@ export class HealthStore extends EventEmitter {
     const wasBanned = star.bannedUntil > now;
     const wasFrozen = star.frozenUntil > now;
     const previousFrozenUntil = star.frozenUntil;
-    const errorClass = classifyError(err);
+    const errorClass = preclassified ?? classifyError(err);
     applyFailure(star, err, config, now, errorClass);
     if (target && target !== '*') {
       const te = this.getTarget(proxy, target);

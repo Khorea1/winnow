@@ -28,8 +28,14 @@ const FATAL_ERR_CODES = new Set([
 // certificate issues, handshake failures, SOCKS protocol mentions, and
 // generic protocol errors often lack a standard err.code.
 const FATAL_MSG_REGEX = /\b(?:TLS|SSL|certificate|self[- ]?signed|handshake|SOCKS|protocol error)/i;
-// SOCKSv5 reply codes indicating the proxy itself rejected the request.
-const SOCKS_FATAL_REPLIES = new Set([0x01, 0x02, 0x03, 0x04, 0x05, 0x07, 0x08]);
+// SOCKSv5 reply codes that indict the proxy itself: general failure (0x01),
+// connection not allowed by ruleset (0x02), command not supported (0x07),
+// address type not supported (0x08). Replies 0x03 (network unreachable),
+// 0x04 (host unreachable) and 0x05 (connection refused) describe the
+// *target*, not the proxy — an origin that is down must not freeze every
+// proxy that tried it, matching the HTTP CONNECT path where an upstream
+// refusal is transient.
+const SOCKS_FATAL_REPLIES = new Set([0x01, 0x02, 0x07, 0x08]);
 // Maximum number of failures before exponential ban plateaus.
 const TRANSIENT_BAN_CAP = 6;
 
@@ -55,8 +61,11 @@ export function transientBanMs(errors: number, banBaseMs: number, banMultiplier:
   const mult = banMultiplier ** k;
   if (!Number.isFinite(mult)) return banMaxMs;
   const raw = banBaseMs * mult;
-  if (!Number.isSafeInteger(raw) || raw > banMaxMs) return banMaxMs;
-  return Math.min(raw, banMaxMs);
+  // Config durations may be fractional; round instead of treating a
+  // non-integer product as overflow (which banned for banMaxMs on the
+  // very first transient failure).
+  if (!Number.isFinite(raw) || raw > banMaxMs) return banMaxMs;
+  return Math.min(Math.round(raw), banMaxMs);
 }
 
 export interface HealthEntry {
