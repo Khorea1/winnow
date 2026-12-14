@@ -103,11 +103,20 @@ export function handleConnect(ctx: ConnectHandlerCtx, req: IncomingMessage, clie
         upSock.on('drain', () => clientSock.resume());
         upSock.on('end', () => clientSock.end());
         clientSock.on('end', () => upSock.end());
-        cancelTimeout = startSocketTimeout([upSock, clientSock], Math.max(config.timeout, 15000), config.upstreamIdleTimeout || config.timeout * 2, () => {
+        cancelTimeout = startSocketTimeout([upSock, clientSock], Math.max(config.timeout, 15000), config.upstreamIdleTimeout || config.timeout * 2, (phase) => {
           if (failed) return;
           failed = true;
-          logger.warn({ reqId, proxy: upstream.raw, target: targetKey }, 'tunnel timeout');
-          ctx.health.recordFailure(upstream.raw, healthTarget, { message: 'tunnel timeout' }, config);
+          if (phase === 'idle' && bytesDown > 0) {
+            // Tunnel carried traffic, then went quiet (SSH, WebSocket,
+            // keep-alive): the idle policy closes it, but the proxy proved
+            // itself — record success, not a ban-worthy failure.
+            logger.info({ reqId, proxy: upstream.raw, target: targetKey, bytes: bytesUp + bytesDown }, 'tunnel idle timeout after traffic');
+            ctx.health.recordSuccess(upstream.raw, healthTarget, dialLatency, start);
+            ctx.onRequestMetrics?.({ proxy: upstream.raw, target: targetKey, success: true, latency: Date.now() - start, bytes: bytesUp + bytesDown });
+          } else {
+            logger.warn({ reqId, proxy: upstream.raw, target: targetKey }, 'tunnel timeout');
+            ctx.health.recordFailure(upstream.raw, healthTarget, { message: 'tunnel timeout' }, config);
+          }
           try {
             upSock.destroy();
             clientSock.destroy();

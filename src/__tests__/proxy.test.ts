@@ -627,6 +627,37 @@ describe('proxy server', () => {
       sock.destroy();
     });
 
+    it('idle timeout after tunnel traffic records success, not failure', { timeout: 7000 }, async () => {
+      const proxyUrl = `http://127.0.0.1:${upstreamPort}`;
+      const idleProxy = createProxyServer({
+        config: { current: { ...BASE_CONFIG, upstreamIdleTimeout: 300 } },
+        health,
+        getProxies: () => [proxyFromUrl(proxyUrl)],
+      });
+      const port = await listen(idleProxy);
+      // Let the previous tunnel's async success record settle first.
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const before = { ...health.get(proxyUrl)! };
+      try {
+        const sock = net.connect(port, '127.0.0.1');
+        const closed = new Promise<void>((resolve) => sock.once('close', () => resolve()));
+        let received = '';
+        sock.on('data', (data: Buffer) => {
+          received += data.toString();
+          if (received.includes('200') && !received.includes('ping')) sock.write('ping');
+        });
+        sock.write(`CONNECT ${TARGET_HOST}:${targetPort} HTTP/1.1\r\n\r\n`);
+        await closed; // server closes the tunnel on idle timeout
+        assert.ok(received.includes('ping'), 'echo traffic flowed before idle close');
+        const after = health.get(proxyUrl)!;
+        assert.equal(after.errors, before.errors, 'idle close must not ban a proven proxy');
+        assert.equal(after.successes, before.successes + 1);
+      } finally {
+        idleProxy.close();
+        idleProxy.closeAllConnections();
+      }
+    });
+
     it('enforces the live connection cap until a CONNECT tunnel closes', { timeout: 7000 }, async () => {
       const proxyUrl = `http://127.0.0.1:${upstreamPort}`;
       const configRef = { current: { ...BASE_CONFIG, maxConnections: 1 } };
