@@ -39,6 +39,18 @@ describe('claimPidFile', () => {
     });
   });
 
+  it('claims a pidfile naming our own pid (container PID 1 after a kill)', () => {
+    withPidFile((pidFile) => {
+      fs.writeFileSync(pidFile, String(process.pid));
+      assert.equal(
+        claimPidFile(pidFile, () => {
+          throw new Error('must not probe our own pid');
+        }),
+        'claimed',
+      );
+    });
+  });
+
   it('replaces a stale PID only on ESRCH', () => {
     withPidFile((pidFile) => {
       fs.writeFileSync(pidFile, '12345');

@@ -117,8 +117,9 @@ done
 # Health flush runs every 5s; give the new row time to reach disk.
 sleep 6
 
-echo "==> restarting and asserting the write survived"
-docker rm -f "$CONTAINER" >/dev/null
+echo "==> killing (crash simulation) and asserting restart + write survived"
+docker kill "$CONTAINER" >/dev/null
+docker rm "$CONTAINER" >/dev/null
 start
 wait_healthy
 assert_stats 2 "after restart"
