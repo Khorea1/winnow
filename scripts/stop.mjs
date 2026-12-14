@@ -20,8 +20,12 @@ if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) {
   process.exit(1);
 }
 try {
-  const cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8');
-  if (!cmdline.includes('winnow') && !cmdline.includes('index.js')) {
+  const argv = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
+  // Match an entrypoint basename, not a substring of any argument: a checkout
+  // path or log file containing "winnow" must not authorize signalling an
+  // unrelated process. `tsx watch src/index.ts` covers `npm run dev`.
+  const entrypoints = new Set(['winnow', 'index.js', 'index.ts']);
+  if (!argv.some((arg) => entrypoints.has(path.basename(arg)))) {
     console.error(`PID ${pid} does not look like winnow; refusing to signal it. Remove ${pidPath} if it is stale.`);
     process.exit(1);
   }
