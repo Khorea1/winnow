@@ -1,0 +1,41 @@
+name: Docker smoke
+
+# Production-image smoke test (issue #49). Runs when the image, the native
+# dependency, or database startup code changes — the paths where a green
+# runner-side test suite cannot see a broken runtime layout.
+on:
+  pull_request:
+    paths:
+      - Dockerfile
+      - docker-compose.yml
+      - package.json
+      - package-lock.json
+      - src/db/**
+      - src/config/**
+      - src/health/**
+      - src/pid.ts
+      - src/index.ts
+      - scripts/docker-smoke.sh
+      - .github/workflows/docker-smoke.yml
+  push:
+    branches: [master, main]
+    paths:
+      - Dockerfile
+      - docker-compose.yml
+      - package.json
+      - package-lock.json
+      - src/db/**
+      - src/config/**
+      - src/health/**
+      - src/pid.ts
+      - src/index.ts
+      - scripts/docker-smoke.sh
+      - .github/workflows/docker-smoke.yml
+  workflow_dispatch:
+
+jobs:
+  docker-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash scripts/docker-smoke.sh
