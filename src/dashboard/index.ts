@@ -87,11 +87,12 @@ export function registerDashboard(server: http.Server, ctx: DashboardRegistratio
   server.removeAllListeners('request');
   server.on('request', async (req: IncomingMessage, res: ServerResponse) => {
     try {
-      // Absolute-form request targets are proxy traffic, never dashboard
-      // traffic. Dispatching them by pathname let any website, in a browser
-      // configured to use winnow as its proxy, fetch('/api/config')
-      // same-origin and read/mutate the dashboard API without a token.
-      if (/^https?:\/\//i.test(req.url || '')) {
+      // Only origin-form request targets ('/path') may address the dashboard.
+      // Absolute-form targets are proxy traffic: dispatching them by pathname
+      // let any website, in a browser configured to use winnow as its proxy,
+      // fetch('/api/config') same-origin and read/mutate the dashboard API
+      // without a token. Asterisk-form ('*') is proxy traffic too.
+      if (!(req.url || '/').startsWith('/')) {
         for (const listener of origListeners) listener.call(server, req, res);
         return;
       }
