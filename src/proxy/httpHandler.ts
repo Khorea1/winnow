@@ -146,22 +146,22 @@ export function handleHttp(ctx: HttpHandlerCtx, req: IncomingMessage, res: Serve
         cancelTimeout = startSocketTimeout([upSock, req.socket], Math.max(config.timeout, 15000), config.upstreamIdleTimeout || config.timeout * 2, (phase) => {
           if (requestFailed) return;
           requestFailed = true;
-          // Idle timeout after response headers arrived is a policy close
-          // of a response that already proved the proxy works (and a 5xx
-          // already recorded its failure); only a timeout before any
-          // response counts against the proxy.
-          if (phase === 'ttfb' || !headerParsed) {
+          // A timeout before any response header counts against the proxy.
+          // After headers the peer already proved it works, and a 5xx already
+          // recorded its own failure, so idling out is a policy close rather
+          // than a health event (`phase === 'ttfb'` is exactly !headerParsed).
+          logger.warn({ reqId, proxy: upstream.raw, target: targetKey, phase }, 'upstream timeout');
+          if (!headerParsed) {
             ctx.health.recordFailure(upstream.raw, healthTarget, { message: 'upstream timeout' }, config);
+            EventLog.safePush(el, {
+              type: 'http',
+              proxy: upstream.raw,
+              target: targetKey,
+              status: 'failure',
+              error: 'upstream timeout',
+              errorClass: 'transient',
+            });
           }
-          logger.warn({ reqId, proxy: upstream.raw, target: targetKey }, 'upstream timeout');
-          EventLog.safePush(el, {
-            type: 'http',
-            proxy: upstream.raw,
-            target: targetKey,
-            status: 'failure',
-            error: 'upstream timeout',
-            errorClass: 'transient',
-          });
           upSock.destroy();
           try {
             if (!res.writableEnded) {

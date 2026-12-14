@@ -110,6 +110,9 @@ export function handleConnect(ctx: ConnectHandlerCtx, req: IncomingMessage, clie
             // Tunnel carried traffic, then went quiet (SSH, WebSocket,
             // keep-alive): the idle policy closes it, but the proxy proved
             // itself — record success, not a ban-worthy failure.
+            // Keyed on bytes from the upstream on purpose: a tunnel where the
+            // client keeps writing but the target never answers is a proxy
+            // that swallows traffic, and that must still count against it.
             logger.info({ reqId, proxy: upstream.raw, target: targetKey, bytes: bytesUp + bytesDown }, 'tunnel idle timeout after traffic');
             ctx.health.recordSuccess(upstream.raw, healthTarget, dialLatency, start);
             ctx.onRequestMetrics?.({ proxy: upstream.raw, target: targetKey, success: true, latency: Date.now() - start, bytes: bytesUp + bytesDown });
