@@ -112,7 +112,7 @@ export async function validateSingleProxy(proxyRaw: string, opts: ValidatorOptio
   if (abortSignal?.aborted) return fail(trimmed, 'cancelled', 'aborted');
 
   // Stage TLS explicit - check self-signed if strictTLS=true
-  if (opts.strictTLS) {
+  if (opts.strictTLS && opts.mode !== 'tcp-only') {
     try {
       const tlsHost = opts.tlsHost || 'www.google.com';
       const tlsPort = opts.tlsPort || 443;
@@ -125,7 +125,7 @@ export async function validateSingleProxy(proxyRaw: string, opts: ValidatorOptio
         }),
         abortSignal,
       );
-      if (!tlsRes.authorized) {
+      if (!tlsRes.authorized && !opts.insecure) {
         return fail(trimmed, 'tls', `TLS invalid: ${tlsRes.error}`);
       }
     } catch (e: unknown) {
@@ -153,6 +153,7 @@ export async function validateSingleProxy(proxyRaw: string, opts: ValidatorOptio
           maxGap: opts.maxGap,
           insecure: opts.insecure,
           strictTLS: opts.strictTLS,
+          expectedChunks: 5,
           ...(abortSignal ? { abortSignal } : {}),
         }),
         abortSignal,
@@ -181,6 +182,7 @@ export async function validateSingleProxy(proxyRaw: string, opts: ValidatorOptio
           maxGap: opts.maxGap,
           insecure: opts.insecure,
           strictTLS: opts.strictTLS,
+          expectedChunks: 20,
           ...(abortSignal ? { abortSignal } : {}),
         }),
         abortSignal,

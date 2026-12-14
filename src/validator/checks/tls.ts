@@ -40,7 +40,7 @@ export async function tlsCheck(
 
     const selfSigned = isSoftTlsError(res);
 
-    if (opts.strictTLS && !res.authorized) {
+    if (opts.strictTLS && !opts.insecure && !res.authorized) {
       const err = new Error(`TLS invalid/self-signed: ${res.authorizationError || 'unauthorized'}`);
       Object.assign(err, { tlsResult: res });
       throw err;

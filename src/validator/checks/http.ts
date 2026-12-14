@@ -63,41 +63,48 @@ export async function httpCheck(
   const unwatchAbort = () => opts.abortSignal?.removeEventListener('abort', onAbort);
 
   // If target is HTTPS, wrap the connection in TLS once (single TLSSocket, no pre-check)
-  if (isHttps) {
-    let tlsDone = false;
-    const tlsSocket: tls.TLSSocket = await new Promise<tls.TLSSocket>((resolve, reject) => {
-      const ts = tls.connect(
-        {
-          socket: sock,
-          servername: tHost,
-          rejectUnauthorized: opts.strictTLS ? true : !opts.insecure,
-        } satisfies tls.ConnectionOptions,
-        () => {
+  try {
+    if (isHttps) {
+      let tlsDone = false;
+      const tlsSocket: tls.TLSSocket = await new Promise<tls.TLSSocket>((resolve, reject) => {
+        const ts = tls.connect(
+          {
+            socket: sock,
+            servername: tHost,
+            rejectUnauthorized: !opts.insecure,
+          } satisfies tls.ConnectionOptions,
+          () => {
+            if (tlsDone) return;
+            tlsDone = true;
+            clearTimeout(tlsTo);
+            resolve(ts);
+          },
+        );
+        ts.on('error', (err) => {
           if (tlsDone) return;
           tlsDone = true;
           clearTimeout(tlsTo);
-          resolve(ts);
-        },
-      );
-      ts.on('error', (err) => {
-        if (tlsDone) return;
-        tlsDone = true;
-        clearTimeout(tlsTo);
-        try {
-          sock.destroy();
-        } catch {}
-        reject(err);
+          try {
+            sock.destroy();
+          } catch {}
+          reject(err);
+        });
+        const tlsTo = setTimeout(() => {
+          if (tlsDone) return;
+          tlsDone = true;
+          try {
+            sock.destroy();
+          } catch {}
+          reject(new Error('TLS timeout'));
+        }, opts.connectTimeoutMs);
       });
-      const tlsTo = setTimeout(() => {
-        if (tlsDone) return;
-        tlsDone = true;
-        try {
-          sock.destroy();
-        } catch {}
-        reject(new Error('TLS timeout'));
-      }, opts.connectTimeoutMs);
-    });
-    socket = tlsSocket;
+      socket = tlsSocket;
+    }
+  } catch (e) {
+    // A failed handshake must not leave the abort listener (and its socket
+    // closure) registered on the run signal for the rest of the run.
+    unwatchAbort();
+    throw e;
   }
 
   return new Promise((resolve, reject) => {
@@ -205,6 +212,16 @@ export async function httpCheck(
 
     socket.on('data', onData);
     socket.on('end', processResponse);
+    // destroy() (abort path) emits only 'close', no 'end'/'error': without
+    // this the promise and its timer lived until timeoutMs after cancel.
+    socket.on('close', () => {
+      if (!done) {
+        done = true;
+        clearTimeout(timeout);
+        unwatchAbort();
+        reject(new Error(opts.abortSignal?.aborted ? 'aborted' : 'connection closed before response'));
+      }
+    });
 
     socket.on('error', (e: Error) => {
       if (!done) {
