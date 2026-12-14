@@ -169,7 +169,7 @@ export class HealthStore extends EventEmitter {
     this._tombstones.delete(proxy);
     const star = ensureStarEntry(this, proxy);
     applySuccess(star, latency, now);
-    if (target) {
+    if (target && target !== '*') {
       const te = this.getTarget(proxy, target);
       if (te) {
         applySuccess(te, latency, now);

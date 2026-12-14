@@ -229,7 +229,11 @@ function sanitize(cfg: Record<string, unknown>): RotatorConfig {
             logger.warn({ target: t }, 'target blocked by SSRF, removing');
             return null;
           }
-          return `${host}:${port ?? 443}`;
+          // Canonical form must match rotator.canonicalTargetKey(): lowercase host,
+          // bracketed IPv6 — otherwise tracked targets never match requests.
+          const lowerHost = strippedHost.toLowerCase().replace(/\.$/, '');
+          const canonicalHost = lowerHost.includes(':') ? `[${lowerHost}]` : lowerHost;
+          return `${canonicalHost}:${port ?? 443}`;
         })
         .filter((t): t is string => t !== null)
     : [];

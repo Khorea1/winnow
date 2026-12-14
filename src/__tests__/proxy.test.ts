@@ -413,6 +413,16 @@ describe('proxy server', () => {
       assert.ok((metrics.at(-1)?.latency ?? -1) >= 0);
     });
 
+    it('records untracked targets only in the aggregate, never per-target', { timeout: 5000 }, async () => {
+      const proxyUrl = `http://127.0.0.1:${upstreamPort}`;
+      const beforeSuccesses = health.get(proxyUrl)!.successes;
+      await httpGetThroughProxy(proxyPort, TARGET_HOST, targetPort, '/aggregate-only');
+      // Aggregate recorded the success...
+      assert.equal(health.get(proxyUrl)!.successes, beforeSuccesses + 1);
+      // ...but no per-target row was created for the ad-hoc target.
+      assert.equal(health.getTarget(proxyUrl, `${TARGET_HOST}:${targetPort}`), undefined);
+    });
+
     it('forwards chunked POST bodies intact with per-hop framing', { timeout: 5000 }, async () => {
       const body = await httpPostThroughProxy(proxyPort, TARGET_HOST, targetPort, '/chunked-request', 'chunked request body', false);
       const parsed = JSON.parse(body);

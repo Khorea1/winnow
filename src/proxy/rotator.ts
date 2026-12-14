@@ -16,24 +16,48 @@ const TLS_PORTS: Record<number, true> = { 443: true, 8443: true, 4433: true, 944
 const sessionAffinity = new Map<string, { raw: string; expiresAt: number }>();
 
 function checkSessionProxy(
-  targetKey: string,
+  affinityKey: string,
   proxies: ParsedProxy[],
   health: HealthStore,
   forTarget: string | undefined,
   maxErrors: number,
   now: number,
 ): ParsedProxy | undefined {
-  const entry = sessionAffinity.get(targetKey);
+  const entry = sessionAffinity.get(affinityKey);
   if (!entry || now >= entry.expiresAt) {
-    if (entry) sessionAffinity.delete(targetKey);
+    if (entry) sessionAffinity.delete(affinityKey);
     return undefined;
   }
   const proxy = proxies.find((p) => p.raw === entry.raw);
   if (!proxy || !health.isAlive(proxy.raw, forTarget, maxErrors)) {
-    sessionAffinity.delete(targetKey);
+    sessionAffinity.delete(affinityKey);
     return undefined;
   }
   return proxy;
+}
+
+/**
+ * Canonical `host:port` key for a target. Hostnames are case-insensitive and
+ * IPv6 literals arrive bracketed from WHATWG URL but bare from CONNECT
+ * parsing, so every producer of a target key must go through here —
+ * otherwise the same target splits into several health rows and tracked
+ * targets silently never match.
+ */
+export function canonicalTargetKey(host: string, port: number): string {
+  const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  const lower = bare.toLowerCase().replace(/\.$/, '');
+  return lower.includes(':') ? `[${lower}]:${port}` : `${lower}:${port}`;
+}
+
+/**
+ * The per-target health key for a request, or `undefined` when the target is
+ * not tracked in config. Untracked targets must only touch the `*` aggregate:
+ * recording a row per ad-hoc host grows memory and the health DB without
+ * bound, and selection never reads those rows back.
+ */
+export function trackedTargetKey(config: RotatorConfig, host: string, port: number): string | undefined {
+  const key = canonicalTargetKey(host, port);
+  return config.targets.includes(key) ? key : undefined;
 }
 
 export interface PoolOptions {
@@ -65,8 +89,7 @@ export async function tryWithRetry(
   reqId?: string,
   dialMode: DialMode = 'tunnel',
 ): Promise<{ sock: net.Socket; head: Buffer; upstream: ParsedProxy; latency: number; forwarded: boolean; targetAddress: string }> {
-  const hostKey = tHost.includes(':') ? `[${tHost}]` : tHost;
-  const targetKey = `${hostKey}:${tPort}`;
+  const targetKey = canonicalTargetKey(tHost, tPort);
   // One DNS snapshot for the entire request, before affinity, jitter or retries.
   // Target lookup failures must never count as failures of a healthy proxy.
   const targetAddress = await resolveTargetAddress(tHost);
