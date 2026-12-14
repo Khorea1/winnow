@@ -102,6 +102,18 @@ describe('dashboard routes', () => {
     });
     assert.equal(status, 202);
     assert.equal(forwardedRequests, before + 1);
+
+    // Asterisk-form is proxy traffic too, never a dashboard route.
+    const asteriskStatus = await new Promise<number>((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port, path: '*', method: 'OPTIONS' }, (res) => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode || 0));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    assert.equal(asteriskStatus, 202);
+    assert.equal(forwardedRequests, before + 2);
   });
 
   it('serves CSP with frame-ancestors on /dashboard', async () => {
