@@ -68,9 +68,11 @@ export function registerDashboard(server: http.Server, ctx: DashboardRegistratio
   _unsubscribeSse?.();
   _unsubscribeSse = subscribeDashboardSse(ctx, sseClients);
   const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+  const authFailBuckets = new Map<string, { count: number; resetAt: number }>();
   const rateSweep = setInterval(() => {
     const now = Date.now();
     for (const [ip, bucket] of rateBuckets) if (bucket.resetAt <= now) rateBuckets.delete(ip);
+    for (const [ip, bucket] of authFailBuckets) if (bucket.resetAt <= now) authFailBuckets.delete(ip);
   }, 60_000).unref();
   const prevUnsubscribe = _unsubscribeSse;
   _unsubscribeSse = () => {
@@ -85,6 +87,14 @@ export function registerDashboard(server: http.Server, ctx: DashboardRegistratio
   server.removeAllListeners('request');
   server.on('request', async (req: IncomingMessage, res: ServerResponse) => {
     try {
+      // Absolute-form request targets are proxy traffic, never dashboard
+      // traffic. Dispatching them by pathname let any website, in a browser
+      // configured to use winnow as its proxy, fetch('/api/config')
+      // same-origin and read/mutate the dashboard API without a token.
+      if (/^https?:\/\//i.test(req.url || '')) {
+        for (const listener of origListeners) listener.call(server, req, res);
+        return;
+      }
       const urlObj = new URL(req.url || '/', 'http://localhost');
       const pathname = urlObj.pathname;
       const needsAuth =
@@ -98,6 +108,16 @@ export function registerDashboard(server: http.Server, ctx: DashboardRegistratio
         pathname === '/dashboard-utils.js';
 
       if (needsAuth && !isAuthorized(req)) {
+        // Rate-limit failed auth too: the mutation limit below only counts
+        // authorized requests, leaving online token guessing unbounded.
+        const ip = req.socket.remoteAddress || 'unknown';
+        const now = Date.now();
+        const bucket = authFailBuckets.get(ip);
+        if (!bucket || bucket.resetAt <= now) authFailBuckets.set(ip, { count: 1, resetAt: now + 60_000 });
+        else if (bucket.count >= 30) {
+          respondJson(res, { error: 'Too many requests' }, 429);
+          return;
+        } else bucket.count++;
         res.writeHead(401, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'Unauthorized' }));
         return;

@@ -53,6 +53,9 @@ export async function handleValidateRoute(req: IncomingMessage, res: ServerRespo
         delete custom.tlsHost;
       }
     }
+    for (const key of ['insecure', 'strictTLS', 'anonCheck', 'prune'] as const) {
+      if (custom[key] !== undefined && typeof custom[key] !== 'boolean') delete custom[key];
+    }
     if (custom.mode !== undefined && !['quick', 'standard', 'strict', 'stream', 'tcp-only'].includes(custom.mode)) {
       delete custom.mode;
     }

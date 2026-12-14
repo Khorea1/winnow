@@ -86,6 +86,24 @@ describe('dashboard routes', () => {
     }
   });
 
+  it('never dispatches absolute-form proxy traffic to dashboard routes', async () => {
+    // A website in a browser using winnow as proxy sends absolute-form
+    // targets; pathname dispatch would answer /api/config as dashboard,
+    // readable same-origin by the site. It must go to the proxy handler.
+    const before = forwardedRequests;
+    const port = (server.address() as AddressInfo).port;
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port, path: 'http://evil.example/api/config', method: 'GET' }, (res) => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode || 0));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    assert.equal(status, 202);
+    assert.equal(forwardedRequests, before + 1);
+  });
+
   it('serves CSP with frame-ancestors on /dashboard', async () => {
     const res = await fetch(`${base}/dashboard`, { headers: auth });
     assert.equal(res.status, 200);

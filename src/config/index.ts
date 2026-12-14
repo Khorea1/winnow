@@ -145,6 +145,11 @@ function ensureString(value: unknown, def: string, validate?: (s: string) => boo
   return validate && !validate(s) ? def : s;
 }
 const VALID_MODES = new Set(['quick', 'standard', 'strict', 'stream', 'tcp-only']);
+function ensureBool(value: unknown, def: boolean): boolean {
+  // Only a real boolean counts: "false" (string) from JSON/API must not
+  // enable insecure mode or keep destructive pruning on via truthiness.
+  return typeof value === 'boolean' ? value : def;
+}
 function ensureMode(value: unknown, def: 'quick' | 'standard' | 'strict' | 'stream' | 'tcp-only'): 'quick' | 'standard' | 'strict' | 'stream' | 'tcp-only' {
   if (typeof value !== 'string') return def;
   return VALID_MODES.has(value) ? (value as 'quick' | 'standard' | 'strict' | 'stream' | 'tcp-only') : def;
@@ -187,10 +192,10 @@ function sanitize(cfg: Record<string, unknown>): RotatorConfig {
     c.banMaxMs = c.banBaseMs;
   }
   c.pruneAfterMs = clampNum(c.pruneAfterMs, 60 * 1000, 30 * 24 * 60 * 60 * 1000, DEFAULTS.pruneAfterMs);
-  c.validationInsecure = !!c.validationInsecure;
-  c.validationStrictTLS = !!c.validationStrictTLS;
-  c.validationPrune = c.validationPrune !== false;
-  c.validationAnonCheck = !!c.validationAnonCheck;
+  c.validationInsecure = ensureBool(c.validationInsecure, DEFAULTS.validationInsecure);
+  c.validationStrictTLS = ensureBool(c.validationStrictTLS, DEFAULTS.validationStrictTLS);
+  c.validationPrune = ensureBool(c.validationPrune, DEFAULTS.validationPrune);
+  c.validationAnonCheck = ensureBool(c.validationAnonCheck, DEFAULTS.validationAnonCheck);
   const trimmedTargets = Array.isArray(c.targets)
     ? c.targets
         .filter((t): t is string => typeof t === 'string')
@@ -243,7 +248,7 @@ function sanitize(cfg: Record<string, unknown>): RotatorConfig {
       ? false
       : (clampNum(c.healthCheckInterval as number, 1000, 300000, DEFAULTS.healthCheckInterval as number) as number | false);
   c.healthCheckCount = clampInt(c.healthCheckCount, 1, 200, DEFAULTS.healthCheckCount);
-  c.healthCheckParallel = c.healthCheckParallel !== false;
+  c.healthCheckParallel = ensureBool(c.healthCheckParallel, DEFAULTS.healthCheckParallel);
   c.sessionAffinityMs = clampInt(c.sessionAffinityMs, 0, 86400000, DEFAULTS.sessionAffinityMs); // 0–24h
   c.preConnectJitterMs = clampInt(c.preConnectJitterMs, 0, 10000, DEFAULTS.preConnectJitterMs); // 0–10s
   c.maxConnections = clampInt(c.maxConnections, 1, 100000, DEFAULTS.maxConnections);

@@ -346,4 +346,22 @@ describe('updateConfig health check', () => {
     const ms = interval === false ? 5000 : typeof interval === 'number' && interval > 0 ? interval : 15000;
     assert.equal(ms, 5000);
   });
+
+  it('string "false" does not flip boolean flags via truthiness', () => {
+    const result = updateConfig(
+      {
+        validationInsecure: 'false',
+        validationPrune: 'false',
+        validationStrictTLS: 'false',
+        validationAnonCheck: 'false',
+        healthCheckParallel: 'false',
+      } as never,
+      { ...DEFAULTS },
+    );
+    assert.equal(result.validationInsecure, DEFAULTS.validationInsecure);
+    assert.equal(result.validationPrune, DEFAULTS.validationPrune);
+    assert.equal(result.validationStrictTLS, DEFAULTS.validationStrictTLS);
+    assert.equal(result.validationAnonCheck, DEFAULTS.validationAnonCheck);
+    assert.equal(result.healthCheckParallel, DEFAULTS.healthCheckParallel);
+  });
 });
