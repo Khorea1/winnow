@@ -18,7 +18,7 @@
     "stop": "node scripts/stop.mjs",
     "stop:docker": "docker compose stop",
     "format": "biome format --write src/ scripts/ public/",
-    "check": "biome check src/ scripts/ public/ && tsc --noEmit && tsx --test \"src/**/*.test.ts\" \"src/**/*.test.js\""
+    "check": "biome check src/ scripts/ public/ && npm run typecheck && tsx --test \"src/**/*.test.ts\" \"src/**/*.test.js\""
   },
   "engines": {
     "node": ">=22"
@@ -35,7 +35,8 @@
     "typescript": "^7.0.2"
   },
   "allowScripts": {
-    "better-sqlite3@12.11.1": true,
-    "lefthook@2.1.10": true
+    "better-sqlite3@13.2.0": true,
+    "lefthook@2.3.1": true,
+    "esbuild@0.28.1": true
   }
 }
