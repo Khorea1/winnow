@@ -39,7 +39,9 @@ const SOCKS_FATAL_REPLIES = new Set([0x01, 0x02, 0x07, 0x08]);
 // Maximum number of failures before exponential ban plateaus.
 const TRANSIENT_BAN_CAP = 6;
 
-export function classifyError(e: unknown): 'fatal' | 'transient' {
+export type ErrorClass = 'fatal' | 'transient';
+
+export function classifyError(e: unknown): ErrorClass {
   if (!e || typeof e !== 'object') return 'transient';
   const err = e as Record<string, unknown>;
   const code = String(err.code ?? '');
@@ -83,7 +85,7 @@ export function applyFailure(
   e: unknown,
   config: { maxFatalErrors: number; fatalBanMs: number; banBaseMs: number; banMultiplier: number; banMaxMs: number },
   now: number,
-  preclassified?: 'fatal' | 'transient',
+  preclassified?: ErrorClass,
 ) {
   const cls = preclassified ?? classifyError(e);
   if (cls === 'fatal') {

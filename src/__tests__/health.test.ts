@@ -360,7 +360,7 @@ describe('recordFailure preclassification', () => {
     // Health-check TLS failure in non-strict mode: message contains "TLS",
     // which classifyError would call fatal, freezing the proxy for a
     // target certificate problem the operator explicitly relaxed.
-    health.recordFailure('http://p:8080', 'example.com:443', new Error('TLS unauthorized: self-signed certificate'), CONFIG, 1000, 'transient');
+    health.recordFailure('http://p:8080', 'example.com:443', new Error('TLS unauthorized: self-signed certificate'), CONFIG, 1000, { errorClass: 'transient' });
     const e = health.get('http://p:8080')!;
     assert.equal(e.fatalErrors, 0);
     assert.equal(e.errors, 1);

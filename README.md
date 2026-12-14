@@ -127,7 +127,7 @@ The net behavior: a fast, reliable proxy scores low and stays at the top of the 
 
 | Class | Cause examples | Effect |
 |---|---|---|
-| **Fatal** | `ECONNREFUSED`, `ENOTFOUND`, `ERR_TLS_*`, SOCKS replies 0x01–0x05/0x07/0x08, message regex `\b(TLS\|SSL\|certificate\|self-signed\|handshake\|SOCKS\|protocol error)\b` | `fatalErrors++`; if `< maxFatalErrors` → banned for `fatalBanMs`; at `maxFatalErrors` → frozen for `fatalBanMs × 3` |
+| **Fatal** | `ECONNREFUSED`, `ENOTFOUND`, `ERR_TLS_*`, SOCKS replies 0x01–0x02/0x07/0x08 (replies 0x03–0x05 describe the target, not the proxy), message regex `\b(TLS\|SSL\|certificate\|self-signed\|handshake\|SOCKS\|protocol error)\b` | `fatalErrors++`; if `< maxFatalErrors` → banned for `fatalBanMs`; at `maxFatalErrors` → frozen for `fatalBanMs × 3` |
 | **Transient** | `ETIMEDOUT`, `ECONNRESET`, upstream 5xx, `socket hang up`, early close, read resets | `errors++`; banned for `transientBanMs(errors)` (exponential, capped at `banMaxMs`) |
 
 Transient ban duration: `ban = min(banBaseMs × banMultiplier^(min(errors-1, 6)), banMaxMs)`. With defaults (30s × 2^(k-1), cap 3min): 30s → 60s → 120s → 180s → 180s …
