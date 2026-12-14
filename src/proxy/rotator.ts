@@ -5,6 +5,7 @@ import { classifyError, type HealthStore } from '../health/index.js';
 import { createLogger } from '../logger.js';
 import { type DialMode, dial, isForwardedDial, type ParsedProxy, parseHostPort } from './dial.js';
 import { resolveTargetAddress } from './ssrf.js';
+import { canonicalTargetKey } from './targetKey.js';
 import { tlsHandshake } from './tls.js';
 
 const logger = createLogger('rotator');
@@ -36,18 +37,7 @@ function checkSessionProxy(
   return proxy;
 }
 
-/**
- * Canonical `host:port` key for a target. Hostnames are case-insensitive and
- * IPv6 literals arrive bracketed from WHATWG URL but bare from CONNECT
- * parsing, so every producer of a target key must go through here —
- * otherwise the same target splits into several health rows and tracked
- * targets silently never match.
- */
-export function canonicalTargetKey(host: string, port: number): string {
-  const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
-  const lower = bare.toLowerCase().replace(/\.$/, '');
-  return lower.includes(':') ? `[${lower}]:${port}` : `${lower}:${port}`;
-}
+export { canonicalTargetKey };
 
 /**
  * The per-target health key for a request, or `undefined` when the target is
