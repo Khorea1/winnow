@@ -90,6 +90,34 @@ describe('streamingCheck chunk counting', () => {
     }
   });
 
+  it('rejects a chunked body truncated before the terminating chunk', async () => {
+    const fx = await fixture((sock) => {
+      sock.once('data', () => {
+        sock.write('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n');
+        sock.end();
+      });
+    });
+    try {
+      await assert.rejects(streamingCheck(fx.proxyRaw, 'http://example.com/stream/5', streamOpts), /truncated chunked body/);
+    } finally {
+      await fx.close();
+    }
+  });
+
+  it('rejects an endless chunk-size line instead of buffering it', async () => {
+    const fx = await fixture((sock) => {
+      sock.once('data', () => {
+        sock.write('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n');
+        sock.write('a'.repeat(70_000));
+      });
+    });
+    try {
+      await assert.rejects(streamingCheck(fx.proxyRaw, 'http://example.com/stream/5', streamOpts), /invalid chunked encoding/);
+    } finally {
+      await fx.close();
+    }
+  });
+
   it('rejects non-200 as soon as headers arrive, without waiting for close', async () => {
     const fx = await fixture((sock) => {
       sock.once('data', () => sock.write('HTTP/1.1 500 Internal Server Error\r\nContent-Length: 2\r\n\r\nno'));

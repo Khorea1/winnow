@@ -164,7 +164,12 @@ export async function streamingCheck(
       for (;;) {
         if (chunkRemaining === -1) {
           const idx = chunkBuf.indexOf('\r\n');
-          if (idx === -1) return;
+          if (idx === -1) {
+            // Same bound as the partial-line tail: an endless chunk-size
+            // line must not grow chunkBuf without limit either.
+            if (chunkBuf.length > MAX_PARTIAL_LINE) finish(new Error('invalid chunked encoding'));
+            return;
+          }
           const size = parseInt(chunkBuf.slice(0, idx).split(';')[0] || '', 16);
           if (!Number.isFinite(size) || size < 0) {
             finish(new Error('invalid chunked encoding'));
