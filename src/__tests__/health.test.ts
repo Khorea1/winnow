@@ -200,21 +200,21 @@ describe('classifyError', () => {
     assert.equal(classifyError({ socksReply: 0x02 }), 'fatal');
   });
 
-  it('SOCKS unreachable (reply 0x04) -> fatal', () => {
-    assert.equal(classifyError({ socksReply: 0x04 }), 'fatal');
+  it('SOCKS host unreachable (reply 0x04) -> transient (target-side, not proxy)', () => {
+    assert.equal(classifyError({ socksReply: 0x04 }), 'transient');
   });
 
   it('SOCKS reply 0x06 (TTL expired) -> transient', () => {
     assert.equal(classifyError({ socksReply: 0x06 }), 'transient');
   });
-  it('SOCKS reply 0x03 (network unreachable) -> fatal', () => {
+  it('SOCKS reply 0x03 (network unreachable) -> transient (target-side)', () => {
     const err = { socksReply: 0x03 };
-    assert.equal(classifyError(err), 'fatal');
+    assert.equal(classifyError(err), 'transient');
   });
 
-  it('SOCKS reply 0x05 (connection refused) -> fatal', () => {
+  it('SOCKS reply 0x05 (connection refused) -> transient (origin refused, proxy fine)', () => {
     const err = { socksReply: 0x05 };
-    assert.equal(classifyError(err), 'fatal');
+    assert.equal(classifyError(err), 'transient');
   });
 
   it('SOCKS reply 0x07 (command not supported) -> fatal', () => {
@@ -275,6 +275,11 @@ describe('transientBanMs', () => {
 
   it('uses custom base and multiplier', () => {
     assert.equal(transientBanMs(2, 10000, 3, 999999), 30000);
+  });
+
+  it('rounds fractional config durations instead of banning for banMaxMs', () => {
+    assert.equal(transientBanMs(1, 30000.5, 2, 180000), 30001);
+    assert.equal(transientBanMs(2, 10000.25, 1.5, 180000), 15000);
   });
 
   it('clamps exponent at 6 and respects banMaxMs', () => {
@@ -346,6 +351,21 @@ describe('HealthStore boot prune', () => {
     assert.equal(e.frozenUntil, 0);
     assert.ok(e.bannedUntil > Date.now());
     health2.stop();
+  });
+});
+
+describe('recordFailure preclassification', () => {
+  it('honors an explicit transient class even when the message matches the fatal regex', () => {
+    const { health } = memHealth();
+    // Health-check TLS failure in non-strict mode: message contains "TLS",
+    // which classifyError would call fatal, freezing the proxy for a
+    // target certificate problem the operator explicitly relaxed.
+    health.recordFailure('http://p:8080', 'example.com:443', new Error('TLS unauthorized: self-signed certificate'), CONFIG, 1000, { errorClass: 'transient' });
+    const e = health.get('http://p:8080')!;
+    assert.equal(e.fatalErrors, 0);
+    assert.equal(e.errors, 1);
+    assert.equal(e.frozenUntil, 0);
+    health.stop();
   });
 });
 

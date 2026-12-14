@@ -5,12 +5,12 @@ import { type HealthRowInput, insertHealth, loadHealth, removeProxyHealth } from
 import { EventLog } from '../events.js';
 import { createLogger } from '../logger.js';
 import { publicProxyKey, redactProxyText } from '../proxy/redact.js';
-import { applyFailure, applySuccess, classifyError, type HealthEntry } from './classify.js';
+import { applyFailure, applySuccess, classifyError, type ErrorClass, type HealthEntry } from './classify.js';
 
 const logger = createLogger('health');
 
 // Re-exports from classify.ts for public API
-export { applyFailure, applySuccess, classifyError, type HealthEntry, transientBanMs } from './classify.js';
+export { applyFailure, applySuccess, classifyError, type ErrorClass, type HealthEntry, transientBanMs } from './classify.js';
 
 export function ensureStarEntry(health: HealthStore, proxy: string): HealthEntry {
   let h = health.get(proxy);
@@ -194,6 +194,7 @@ export class HealthStore extends EventEmitter {
     err: unknown,
     config: { maxFatalErrors: number; fatalBanMs: number; banBaseMs: number; banMultiplier: number; banMaxMs: number },
     now = Date.now(),
+    opts: { errorClass?: ErrorClass } = {},
   ) {
     if (!this._data.has(proxy) && this._tombstones.has(proxy)) return; // stale event after delete()
     this._tombstones.delete(proxy);
@@ -201,7 +202,10 @@ export class HealthStore extends EventEmitter {
     const wasBanned = star.bannedUntil > now;
     const wasFrozen = star.frozenUntil > now;
     const previousFrozenUntil = star.frozenUntil;
-    const errorClass = classifyError(err);
+    // Callers that already know the class (a TLS check the operator relaxed,
+    // a SOCKS reply that describes the target) pass it instead of relying on
+    // the message/code heuristics.
+    const errorClass = opts.errorClass ?? classifyError(err);
     applyFailure(star, err, config, now, errorClass);
     if (target && target !== '*') {
       const te = this.getTarget(proxy, target);
