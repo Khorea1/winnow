@@ -11,6 +11,9 @@ on:
       - package.json
       - package-lock.json
       - src/db/**
+      - src/config/**
+      - src/health/**
+      - src/pid.ts
       - src/index.ts
       - scripts/docker-smoke.sh
       - .github/workflows/docker-smoke.yml
@@ -22,6 +25,9 @@ on:
       - package.json
       - package-lock.json
       - src/db/**
+      - src/config/**
+      - src/health/**
+      - src/pid.ts
       - src/index.ts
       - scripts/docker-smoke.sh
       - .github/workflows/docker-smoke.yml
