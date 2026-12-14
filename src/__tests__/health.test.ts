@@ -429,3 +429,54 @@ describe('health:update', () => {
     }
   });
 });
+
+describe('classifyError — remaining branches', () => {
+  it('EHOSTDOWN and ENETDOWN are fatal', () => {
+    assert.equal(classifyError({ code: 'EHOSTDOWN' }), 'fatal');
+    assert.equal(classifyError({ code: 'ENETDOWN' }), 'fatal');
+  });
+
+  it('SSL and protocol-error messages are fatal; unrelated messages are not', () => {
+    assert.equal(classifyError({ message: 'SSL routines failure' }), 'fatal');
+    assert.equal(classifyError({ message: 'protocol error from upstream' }), 'fatal');
+    assert.equal(classifyError({ message: 'connection reset by peer' }), 'transient');
+  });
+
+  it('non-object and empty errors are transient', () => {
+    assert.equal(classifyError(null), 'transient');
+    assert.equal(classifyError(undefined), 'transient');
+    assert.equal(classifyError('boom'), 'transient');
+    assert.equal(classifyError({}), 'transient');
+    assert.equal(classifyError({ code: undefined, message: undefined }), 'transient');
+  });
+
+  it('a non-numeric socksReply does not short-circuit message classification', () => {
+    assert.equal(classifyError({ socksReply: '5', message: 'TLS handshake failed' }), 'fatal');
+    assert.equal(classifyError({ socksReply: '5', message: 'timed out' }), 'transient');
+  });
+});
+
+describe('applyFailure/applySuccess — caps and clamps', () => {
+  it('fatalErrors does not grow past maxFatalErrors', () => {
+    const h = entry({ fatalErrors: 3 });
+    applyFailure(h, { code: 'ECONNREFUSED' }, CONFIG, 1000);
+    assert.equal(h.fatalErrors, 3);
+    assert.ok(h.frozenUntil > 1000);
+  });
+
+  it('negative latency sample keeps the previous latency', () => {
+    const h = entry({ latency: 200 });
+    applySuccess(h, -50, 1000);
+    assert.equal(h.latency, 200);
+  });
+
+  it('zero latency sample is adopted through the EMA', () => {
+    const h = entry({ latency: 200 });
+    applySuccess(h, 0, 1000);
+    assert.equal(h.latency, 140);
+  });
+
+  it('transientBanMs caps on non-finite multiplier growth', () => {
+    assert.equal(transientBanMs(7, 30000, Number.POSITIVE_INFINITY, 180000), 180000);
+  });
+});

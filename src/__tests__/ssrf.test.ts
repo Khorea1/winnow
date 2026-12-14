@@ -156,3 +156,81 @@ describe('resolveTargetAddress — DNS rebinding boundary', () => {
     assert.equal(lookup.mock.callCount(), 0);
   });
 });
+
+describe('isBlockedTarget — range boundaries', () => {
+  // Every blocked range pinned at both edges: an off-by-one in any bound
+  // (the classic mutation) must fail here.
+  const blocked = [
+    '127.255.255.255',
+    '0.1.2.3',
+    '169.254.0.1',
+    '169.254.255.255',
+    '10.255.255.255',
+    '100.64.0.0',
+    '100.127.255.255',
+    '172.16.0.0',
+    '172.31.255.255',
+    '192.168.0.0',
+    '192.168.255.255',
+    '100.100.100.200',
+  ];
+  const allowed = [
+    '128.0.0.1',
+    '1.0.0.0',
+    '169.253.0.1',
+    '169.255.0.1',
+    '11.0.0.1',
+    '100.63.255.255',
+    '100.128.0.0',
+    '172.15.255.255',
+    '172.32.0.0',
+    '192.167.255.255',
+    '192.169.0.0',
+    '8.8.4.4',
+  ];
+  it('blocks just inside every range', () => {
+    for (const host of blocked) assert.equal(isBlockedTarget(host), true, host);
+  });
+  it('allows just outside every range', () => {
+    for (const host of allowed) assert.equal(isBlockedTarget(host), false, host);
+  });
+});
+
+describe('isBlockedTarget — hostname classes', () => {
+  it('blocks localhost variants and metadata names, case-insensitively', () => {
+    for (const host of [
+      'LOCALHOST',
+      'localhost.localdomain',
+      'foo.LOCAL',
+      'foo.Internal',
+      'metadata.internal',
+      'instance-data',
+      'instance-data.ec2.internal',
+    ]) {
+      assert.equal(isBlockedTarget(host), true, host);
+    }
+  });
+  it('does not block lookalikes', () => {
+    for (const host of ['local', 'internal', 'instance-datax', 'notlocalhost', 'example.local.com', 'metadata.example.com']) {
+      assert.equal(isBlockedTarget(host), false, host);
+    }
+  });
+});
+
+describe('isBlockedTarget — IPv6 forms', () => {
+  it('blocks expanded/padded loopback and zone-id link-local', () => {
+    assert.equal(isBlockedTarget('0:0:0:0:0:0:0:1'), true);
+    assert.equal(isBlockedTarget('0000::0001'), true);
+    assert.equal(isBlockedTarget('fe80::1%eth0'), true);
+    assert.equal(isBlockedTarget('fe7f::1'), false);
+  });
+  it('blocks IPv4-compatible and mapped forms at range edges', () => {
+    assert.equal(isBlockedTarget('::127.0.0.1'), true);
+    assert.equal(isBlockedTarget('::8.8.8.8'), false);
+    assert.equal(isBlockedTarget('::ffff:a00:1'), true); // 10.0.0.1
+    assert.equal(isBlockedTarget('::ffff:6440:1'), true); // 100.64.0.1 CGNAT edge
+    assert.equal(isBlockedTarget('::ffff:6380:1'), false); // 99.128.0.1, just outside
+    assert.equal(isBlockedTarget('::ffff:808:808'), false); // 8.8.8.8
+    assert.equal(isBlockedTarget('[2606:4700:4700::1111]'), false);
+  });
+});
