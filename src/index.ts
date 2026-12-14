@@ -333,6 +333,9 @@ if (pidClaim === 'unavailable') logger.warn({ pidPath }, 'could not claim PID fi
 // Initial load
 load();
 // Start server — wrap in error handling for EADDRINUSE etc.
+if (!process.env.WINNOW_TOKEN && !process.env.DASHBOARD_TOKEN && !process.env.API_TOKEN) {
+  logger.warn({}, 'no dashboard token configured (WINNOW_TOKEN): dashboard/API are open to anyone who can reach this port');
+}
 server.listen(config.port, '0.0.0.0', () => {
   logger.info({ port: config.port, file: config.proxyFile, retries: config.retries, timeout: config.timeout, targets: config.targets }, 'server started');
 });

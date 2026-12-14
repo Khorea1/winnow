@@ -10,10 +10,32 @@ if (!fs.existsSync(pidPath)) {
   process.exit(1);
 }
 
-const pid = parseInt(fs.readFileSync(pidPath, 'utf8').trim(), 10);
-if (isNaN(pid)) {
+const pid = Number(fs.readFileSync(pidPath, 'utf8').trim());
+// pid <= 0 is never a winnow process: kill(0) signals our process group and
+// kill(-1) broadcasts to every process we may signal. A stale/reused pid
+// must also not receive SIGTERM/SIGKILL, so verify identity where /proc
+// is available.
+if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) {
   console.error(`Invalid PID in ${pidPath}`);
   process.exit(1);
+}
+try {
+  const argv = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
+  // Match an entrypoint basename, not a substring of any argument: a checkout
+  // path or log file containing "winnow" must not authorize signalling an
+  // unrelated process. `tsx watch src/index.ts` covers `npm run dev`.
+  const entrypoints = new Set(['winnow', 'index.js', 'index.ts']);
+  if (!argv.some((arg) => entrypoints.has(path.basename(arg)))) {
+    console.error(`PID ${pid} does not look like winnow; refusing to signal it. Remove ${pidPath} if it is stale.`);
+    process.exit(1);
+  }
+} catch (err) {
+  if (err instanceof Error && 'code' in err && err.code === 'ENOENT' && fs.existsSync('/proc')) {
+    console.log('Process already exited.');
+    fs.unlinkSync(pidPath);
+    process.exit(0);
+  }
+  // No /proc (non-Linux): fall through to signal-based checks.
 }
 
 console.log(`Stopping winnow (PID ${pid})...`);

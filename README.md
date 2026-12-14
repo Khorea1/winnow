@@ -192,7 +192,7 @@ The dashboard is a single `dashboard.html` served at `/dashboard`, with a live S
 
 Dashboard stats, event logs, and SSE expose proxy identifiers as `host[:port]`, without credentials. SQLite health keys and the proxy file retain the original authenticated URL. Removing a proxy by its displayed identifier removes all entries matching that host and port, including entries with different credentials.
 
-CSP is set on the dashboard response; SSE connections are capped at 100 clients to bound resource use.
+CSP is set on the dashboard response; SSE connections are capped at 100 clients to bound resource use. Dashboard routes answer origin-form request targets (`GET /api/...`) only: absolute-form targets (`GET http://host/path`) are always treated as proxy traffic, so a browser using Winnow as its proxy cannot reach the dashboard API through it. That is why the origin-form dashboard stays reachable without a token by default — bind it to a trusted interface or set a token when it is exposed.
 
 ---
 
