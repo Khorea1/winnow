@@ -68,3 +68,20 @@ it('keeps raw proxy keys in validation callbacks but redacts returned display re
     if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+describe('redactProxy', () => {
+  it('masks userinfo across scheme spellings and empty parts', async () => {
+    const { redactProxy } = await import('../proxy/redact.js');
+    assert.equal(redactProxy('HTTP://alice:secret@proxy.example:3128'), 'HTTP://***:***@proxy.example:3128');
+    assert.equal(redactProxy('socks5+tls://alice:secret@proxy.example:1080'), 'socks5+tls://***:***@proxy.example:1080');
+    assert.equal(redactProxy('alice@proxy.example:3128'), '***:***@proxy.example:3128');
+    assert.equal(redactProxy(':secret@proxy.example:3128'), '***:***@proxy.example:3128');
+    assert.equal(redactProxy('alice:@proxy.example:3128'), '***:***@proxy.example:3128');
+    assert.equal(redactProxy('http://proxy.example:3128'), 'http://proxy.example:3128');
+  });
+
+  it('redacts IPv6 authorities in diagnostic text', () => {
+    assert.equal(redactProxyText('dial http://alice:secret@[2001:db8::1]:3128 failed'), 'dial [2001:db8::1]:3128 failed');
+    assert.equal(redactProxyText('dial alice:secret@proxy.example:3128, retrying'), 'dial proxy.example:3128, retrying');
+  });
+});
