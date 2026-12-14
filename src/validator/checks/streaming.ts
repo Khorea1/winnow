@@ -92,8 +92,12 @@ export async function streamingCheck(
     let headersDone = false;
     let headerBuf = '';
     let bodyTail = '';
+    // Tail budget for a partial line. A target streaming one endless line must
+    // not grow the heap; the tail is a partial-line buffer, not body storage.
+    const MAX_PARTIAL_LINE = 65536;
     // Incremental chunked-transfer decoder state.
     let chunked = false;
+    let chunkedComplete = false;
     let chunkBuf = '';
     let chunkRemaining = -1; // -1 = expecting a size line
 
@@ -148,6 +152,7 @@ export async function streamingCheck(
         }
         idx = bodyTail.indexOf('\n');
       }
+      if (bodyTail.length > MAX_PARTIAL_LINE) bodyTail = '';
     };
 
     const feedBody = (text: string) => {
@@ -167,6 +172,7 @@ export async function streamingCheck(
           }
           chunkBuf = chunkBuf.slice(idx + 2);
           if (size === 0) {
+            chunkedComplete = true;
             finish();
             return;
           }
@@ -231,12 +237,22 @@ export async function streamingCheck(
         finish(new Error('no HTTP response headers received'));
         return;
       }
+      if (chunked && !chunkedComplete) {
+        // FIN before the terminating chunk: the body was truncated.
+        finish(new Error('truncated chunked body'));
+        return;
+      }
       if (bodyTail.trim()) chunks++;
       finish();
     });
     sock.on('error', (e) => finish(e));
     sock.on('close', () => {
-      if (!done && !headersDone) finish(new Error('connection closed before response'));
+      if (done) return;
+      // No 'end' before 'close' means the peer dropped the connection with
+      // the response still in flight: report it instead of waiting for the
+      // timeout, and do not count a partial body as a success.
+      if (!headersDone) finish(new Error('connection closed before response'));
+      else finish(new Error('connection closed before response completed'));
     });
 
     const req = `GET ${pathAndQuery} HTTP/1.1\r\nHost: ${tHost}\r\nConnection: close\r\nUser-Agent: winnow/4.0\r\nAccept: */*\r\n\r\n`;
