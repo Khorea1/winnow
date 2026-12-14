@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createLogger } from '../logger.js';
 import { isBlockedTarget } from '../proxy/ssrf.js';
+import { canonicalTargetKey } from '../proxy/targetKey.js';
 
 const logger = createLogger('config');
 // Config resolution path: WINNOW_CONFIG env > --config cli flag (set in index.ts) > default.
@@ -229,7 +230,9 @@ function sanitize(cfg: Record<string, unknown>): RotatorConfig {
             logger.warn({ target: t }, 'target blocked by SSRF, removing');
             return null;
           }
-          return `${host}:${port ?? 443}`;
+          // Shared canonical form: tracked targets must match the keys the
+          // proxy path produces, or per-target health never applies.
+          return canonicalTargetKey(strippedHost, port ?? 443);
         })
         .filter((t): t is string => t !== null)
     : [];

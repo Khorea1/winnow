@@ -9,7 +9,7 @@ import { EventLog } from '../events.js';
 import { classifyError, type HealthStore } from '../health/index.js';
 import { createLogger } from '../logger.js';
 import { type ParsedProxy, parseHostPort } from './dial.js';
-import { tryWithRetry } from './rotator.js';
+import { canonicalTargetKey, trackedTargetKey, tryWithRetry } from './rotator.js';
 import { isBlockedTarget } from './ssrf.js';
 import { startSocketTimeout } from './timeout.js';
 
@@ -65,8 +65,9 @@ export function handleConnect(ctx: ConnectHandlerCtx, req: IncomingMessage, clie
   clientSock.once('close', () => {
     conn.count--;
   });
-  const targetKey = `${tHost}:${tPort}`;
+  const targetKey = canonicalTargetKey(tHost, tPort);
   const config = ctx.config.current;
+  const healthTarget = trackedTargetKey(config, tHost, tPort);
   const proxies = ctx.getProxies();
   const el = ctx.eventLog;
   let cancelTimeout: (() => void) | undefined;
@@ -106,7 +107,7 @@ export function handleConnect(ctx: ConnectHandlerCtx, req: IncomingMessage, clie
           if (failed) return;
           failed = true;
           logger.warn({ reqId, proxy: upstream.raw, target: targetKey }, 'tunnel timeout');
-          ctx.health.recordFailure(upstream.raw, targetKey, { message: 'tunnel timeout' }, config);
+          ctx.health.recordFailure(upstream.raw, healthTarget, { message: 'tunnel timeout' }, config);
           try {
             upSock.destroy();
             clientSock.destroy();
@@ -136,7 +137,7 @@ export function handleConnect(ctx: ConnectHandlerCtx, req: IncomingMessage, clie
         const markFailure = (err?: unknown) => {
           if (failed) return;
           failed = true;
-          ctx.health.recordFailure(upstream.raw, targetKey, err || { message: 'proxy error' }, config);
+          ctx.health.recordFailure(upstream.raw, healthTarget, err || { message: 'proxy error' }, config);
           const errMsg = err instanceof Error ? err.message : err ? String(err) : 'proxy error';
           const errCode = err != null && typeof err === 'object' && 'code' in err ? String((err as Record<string, unknown>).code) : undefined;
           logger.warn({ reqId, proxy: upstream.raw, target: targetKey, error: errMsg, errorClass: classifyError(err) }, 'connect failure');
@@ -156,7 +157,7 @@ export function handleConnect(ctx: ConnectHandlerCtx, req: IncomingMessage, clie
           failed = true;
           const totalBytes = bytesUp + bytesDown;
           const totalLatency = Date.now() - start;
-          ctx.health.recordSuccess(upstream.raw, targetKey, dialLatency, start);
+          ctx.health.recordSuccess(upstream.raw, healthTarget, dialLatency, start);
           ctx.onRequestMetrics?.({ proxy: upstream.raw, target: targetKey, success: true, latency: totalLatency, bytes: totalBytes });
           logger.info({ reqId, proxy: upstream.raw, target: targetKey, bytes: totalBytes, latency: totalLatency }, 'tunnel completed');
         };

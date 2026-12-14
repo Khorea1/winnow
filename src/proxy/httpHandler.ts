@@ -10,7 +10,7 @@ import { createLogger } from '../logger.js';
 import type { ConnectionTracker } from './connectHandler.js';
 import type { ParsedProxy } from './dial.js';
 import { createChunkedBodyDecoder, type ParsedResponse, parseResponseHeaders, STRIPPED_REQUEST_HEADERS } from './responseParser.js';
-import { tryWithRetry } from './rotator.js';
+import { canonicalTargetKey, trackedTargetKey, tryWithRetry } from './rotator.js';
 import { isBlockedTarget } from './ssrf.js';
 import { startSocketTimeout } from './timeout.js';
 
@@ -32,6 +32,7 @@ export function handleHttp(ctx: HttpHandlerCtx, req: IncomingMessage, res: Serve
   let cancelTimeout: (() => void) | undefined;
   const el = ctx.eventLog;
   let targetKey = '';
+  let healthTarget: string | undefined;
   const conn = ctx.connections;
   if (conn.count >= conn.max) {
     conn.rejected++;
@@ -69,8 +70,9 @@ export function handleHttp(ctx: HttpHandlerCtx, req: IncomingMessage, res: Serve
       res.end('Forbidden');
       return;
     }
-    targetKey = `${tHost}:${tPort}`;
+    targetKey = canonicalTargetKey(tHost, tPort);
     const config = ctx.config.current;
+    healthTarget = trackedTargetKey(config, tHost, tPort);
     const proxies = ctx.getProxies();
     // Plain-HTTP targets are forwarded with an absolute-URI request line
     // (no CONNECT) — README "forwards plain HTTP via GET". HTTPS targets
@@ -91,7 +93,7 @@ export function handleHttp(ctx: HttpHandlerCtx, req: IncomingMessage, res: Serve
         const markHttpFailure = (err?: unknown) => {
           if (requestFailed) return;
           requestFailed = true;
-          ctx.health.recordFailure(upstream.raw, targetKey, err || { message: 'http proxy error' }, config);
+          ctx.health.recordFailure(upstream.raw, healthTarget, err || { message: 'http proxy error' }, config);
           const errMsg = err instanceof Error ? err.message : err ? String(err) : 'http proxy error';
           const errCode = err != null && typeof err === 'object' && 'code' in err ? String((err as Record<string, unknown>).code) : undefined;
           logger.warn({ reqId, proxy: upstream.raw, target: targetKey, error: errMsg, errorClass: classifyError(err) }, 'http failure');
@@ -139,7 +141,7 @@ export function handleHttp(ctx: HttpHandlerCtx, req: IncomingMessage, res: Serve
         cancelTimeout = startSocketTimeout([upSock, req.socket], Math.max(config.timeout, 15000), config.upstreamIdleTimeout || config.timeout * 2, () => {
           if (requestFailed) return;
           requestFailed = true;
-          ctx.health.recordFailure(upstream.raw, targetKey, { message: 'upstream timeout' }, config);
+          ctx.health.recordFailure(upstream.raw, healthTarget, { message: 'upstream timeout' }, config);
           logger.warn({ reqId, proxy: upstream.raw, target: targetKey }, 'upstream timeout');
           EventLog.safePush(el, {
             type: 'http',
@@ -260,7 +262,7 @@ export function handleHttp(ctx: HttpHandlerCtx, req: IncomingMessage, res: Serve
                 error: `upstream ${statusCode}`,
                 errorClass: 'transient',
               });
-              ctx.health.recordFailure(upstream.raw, targetKey, { message: `upstream ${statusCode}` }, config);
+              ctx.health.recordFailure(upstream.raw, healthTarget, { message: `upstream ${statusCode}` }, config);
             }
 
             try {
@@ -313,7 +315,7 @@ export function handleHttp(ctx: HttpHandlerCtx, req: IncomingMessage, res: Serve
           const totalTime = Date.now() - startTime;
           if (!requestFailed && headerParsed) {
             if (!upstreamResponseFailed) {
-              ctx.health.recordSuccess(upstream.raw, targetKey, dialLatency, Date.now());
+              ctx.health.recordSuccess(upstream.raw, healthTarget, dialLatency, Date.now());
             }
             ctx.onRequestMetrics?.({
               proxy: upstream.raw,
