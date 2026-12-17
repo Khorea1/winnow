@@ -1,9 +1,8 @@
 import fs from 'node:fs';
-import { isIP } from 'node:net';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { atomicRewrite } from '../atomicRewrite.js';
-import { loadConfig } from '../config/index.js';
+import { DEFAULTS, loadConfig, sanitizeValidationBaseUrl, sanitizeValidationTlsHost } from '../config/index.js';
 import { createLogger } from '../logger.js';
 import { replaceValidatedProxies } from '../proxy/proxyFile.js';
 import { publicProxyKey, redactProxyText } from '../proxy/redact.js';
@@ -37,7 +36,6 @@ export function buildOptionsFromConfig(config: ValidationConfigFragment, overrid
   }
   const clampInt = (v: unknown, min: number, max: number, def: number): number =>
     typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max ? v : def;
-  const nonEmpty = (v: unknown, def: string): string => (typeof v === 'string' && v.trim() ? v.trim() : def);
   if (overrides.mode && !validModes.includes(overrides.mode as ValidMode)) {
     logger.warn({ mode: overrides.mode }, 'invalid CLI validation mode, falling back to config/default');
   }
@@ -54,7 +52,7 @@ export function buildOptionsFromConfig(config: ValidationConfigFragment, overrid
   return {
     threads: clampInt(overrides.threads ?? config.validationThreads, 1, 200, 20),
     mode,
-    baseUrl: nonEmpty(overrides.baseUrl ?? config.validationBaseUrl, 'http://httpbin.org'),
+    baseUrl: sanitizeValidationBaseUrl(overrides.baseUrl) ?? sanitizeValidationBaseUrl(config.validationBaseUrl) ?? DEFAULTS.validationBaseUrl,
     timeouts,
     maxLatency,
     ttfbRatio: clampInt(overrides.ttfbRatio ?? config.validationTtfbRatio, 1, 100, 100),
@@ -63,7 +61,7 @@ export function buildOptionsFromConfig(config: ValidationConfigFragment, overrid
     strictTLS: overrides.strictTLS ?? config.validationStrictTLS ?? true,
     anonCheck: overrides.anonCheck ?? config.validationAnonCheck ?? true,
     throttle: clampInt(overrides.throttle ?? config.validationThrottle, 0, 5000, 100),
-    tlsHost: nonEmpty(overrides.tlsHost ?? config.validationTlsHost, 'www.google.com'),
+    tlsHost: sanitizeValidationTlsHost(overrides.tlsHost) ?? sanitizeValidationTlsHost(config.validationTlsHost) ?? DEFAULTS.validationTlsHost,
     tlsPort: clampInt(overrides.tlsPort ?? config.validationTlsPort, 1, 65535, 443),
   };
 }
@@ -225,31 +223,12 @@ export function parseValidatorArgs(args: string[]) {
       if (!['quick', 'standard', 'strict', 'tcp-only', 'stream'].includes(value)) throw new Error(`invalid mode: ${value}`);
       overrides.mode = value as ValidatorOptions['mode'];
     } else if (key === 'baseUrl') {
-      let url: URL;
-      try {
-        url = new URL(value);
-      } catch {
-        throw new Error('invalid --base-url: expected an HTTP or HTTPS URL');
-      }
-      if (
-        !['http:', 'https:'].includes(url.protocol) ||
-        url.username ||
-        url.password ||
-        [...value].some((ch) => ch <= ' ' || ch.charCodeAt(0) === 127 || ch === '?' || ch === '#') ||
-        /^https?:\/\/[^/]*@/i.test(value)
-      ) {
-        throw new Error('invalid --base-url: use HTTP or HTTPS without credentials, query, or fragment');
-      }
-      overrides.baseUrl = value.replace(/\/+$/, '');
+      const url = sanitizeValidationBaseUrl(value);
+      if (!url) throw new Error('invalid --base-url: expected an unblocked HTTP or HTTPS URL without credentials, query, or fragment');
+      overrides.baseUrl = url;
     } else if (key === 'tlsHost') {
-      const host = value.startsWith('[') && value.endsWith(']') ? value.slice(1, -1) : value;
-      const ip = isIP(host);
-      if (
-        (value.startsWith('[') && ip !== 6) ||
-        (!ip && !/^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.?$/.test(host))
-      ) {
-        throw new Error('invalid --tls-host: expected a hostname or IP address without a port');
-      }
+      const host = sanitizeValidationTlsHost(value);
+      if (!host) throw new Error('invalid --tls-host: expected an unblocked hostname or IP address without a port');
       overrides.tlsHost = host;
     }
   }

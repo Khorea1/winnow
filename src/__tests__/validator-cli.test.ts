@@ -10,12 +10,20 @@ import { runValidation } from '../validator/runner.js';
 
 describe('validator argument parsing', () => {
   it('accepts aliases, equals values, and positional paths after the terminator', () => {
-    const parsed = parseValidatorArgs(['--mode=quick', '-t', '20', '--base-url=https://example.com/path/', '--tls-host=[::1]', '--', '-proxies']);
+    const parsed = parseValidatorArgs([
+      '--mode=quick',
+      '-t',
+      '20',
+      '--base-url=https://example.com/path/',
+      '--tls-host=[2606:4700:4700::1111]',
+      '--',
+      '-proxies',
+    ]);
     assert.equal(parsed.proxyFile, '-proxies');
     assert.equal(parsed.overrides.mode, 'quick');
     assert.equal(parsed.overrides.threads, 20);
     assert.equal(parsed.overrides.baseUrl, 'https://example.com/path');
-    assert.equal(parsed.overrides.tlsHost, '::1');
+    assert.equal(parsed.overrides.tlsHost, '2606:4700:4700::1111');
   });
 
   it('rejects invalid and ambiguous arguments', () => {
@@ -36,6 +44,8 @@ describe('validator argument parsing', () => {
       ['--tls-host', 'example.com:443'],
       ['--tls-host', 'example.com/path'],
       ['--tls-host', 'bad\nhost'],
+      ['--tls-host', '[::1]'],
+      ['--base-url', 'http://localhost'],
     ]) {
       assert.throws(() => parseValidatorArgs(args), Error, args.join(' '));
     }
@@ -241,6 +251,18 @@ describe('parseProxyForTcp', () => {
 });
 
 describe('buildOptionsFromConfig sanitize', () => {
+  it('rejects invalid overrides and config addresses', () => {
+    const opts = buildOptionsFromConfig(
+      { validationBaseUrl: 'https://example.com/path/', validationTlsHost: '[2606:4700:4700::1111]' },
+      { baseUrl: 'file:///tmp', tlsHost: 'example.com:443' },
+    );
+    assert.equal(opts.baseUrl, 'https://example.com/path');
+    assert.equal(opts.tlsHost, '2606:4700:4700::1111');
+    const fallback = buildOptionsFromConfig({ validationBaseUrl: 'http://localhost', validationTlsHost: 'bad\r\nhost' });
+    assert.equal(fallback.baseUrl, 'http://httpbin.org');
+    assert.equal(fallback.tlsHost, 'www.google.com');
+  });
+
   it('clamps out-of-range overrides to defaults', () => {
     const opts = buildOptionsFromConfig({}, { threads: 0, throttle: -5, tlsPort: 99999, connectTimeout: 0, maxLatency: 1 });
     assert.equal(opts.threads, 20);

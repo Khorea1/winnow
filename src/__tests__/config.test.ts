@@ -193,6 +193,7 @@ describe('loadConfig', () => {
       assert.ok(fs.existsSync(path.dirname(configPath)));
       assert.ok(fs.existsSync(configPath));
       assert.equal(cfg.port, DEFAULTS.port);
+      assert.equal(JSON.parse(fs.readFileSync(configPath, 'utf8')).proxyFile, 'proxies.txt');
       // proxyFile resolved to absolute path
       assert.ok(cfg.proxyFile.endsWith('/proxies.txt'), `expected /proxies.txt suffix, got ${cfg.proxyFile}`);
     } finally {
@@ -233,7 +234,7 @@ describe('loadConfig', () => {
       );
 
       const cfg = loadConfig();
-      assert.equal(cfg.healthCheckInterval, DEFAULTS.healthCheckInterval);
+      assert.equal(cfg.healthCheckInterval, false);
 
       fs.writeFileSync(
         configPath,
@@ -249,6 +250,100 @@ describe('loadConfig', () => {
       else delete process.env.WINNOW_CONFIG;
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('config sanitization regressions', () => {
+  let dir: string;
+  let saved: NodeJS.ProcessEnv;
+
+  before(() => {
+    saved = { ...process.env };
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'winnow-sanitize-'));
+    process.env.WINNOW_CONFIG = path.join(dir, 'config.json');
+    process.env.WINNOW_DATA_DIR = dir;
+    delete process.env.PORT;
+    delete process.env.WINNOW_PORT;
+    delete process.env.PROXY_FILE;
+    delete process.env.WINNOW_PROXY_FILE;
+  });
+
+  after(() => {
+    process.env = saved;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('rejects invalid validator addresses and normalizes valid addresses', () => {
+    for (const baseUrl of ['file:///tmp', 'http://example.com/?q=1', 'http://user:pass@example.com', 'http://localhost', 'http://example.com/#x']) {
+      fs.writeFileSync(process.env.WINNOW_CONFIG!, JSON.stringify({ validationBaseUrl: baseUrl }));
+      assert.equal(loadConfig().validationBaseUrl, DEFAULTS.validationBaseUrl, baseUrl);
+    }
+    for (const tlsHost of ['example.com:443', 'example.com\r\nx', '[::1]']) {
+      fs.writeFileSync(process.env.WINNOW_CONFIG!, JSON.stringify({ validationTlsHost: tlsHost }));
+      assert.equal(loadConfig().validationTlsHost, DEFAULTS.validationTlsHost, tlsHost);
+    }
+    fs.writeFileSync(
+      process.env.WINNOW_CONFIG!,
+      JSON.stringify({ validationBaseUrl: 'https://example.com/path///', validationTlsHost: '[2606:4700:4700::1111]' }),
+    );
+    const cfg = loadConfig();
+    assert.equal(cfg.validationBaseUrl, 'https://example.com/path');
+    assert.equal(cfg.validationTlsHost, '2606:4700:4700::1111');
+  });
+
+  it('strictly filters, deduplicates and limits targets without restoring defaults', () => {
+    const configPath = process.env.WINNOW_CONFIG!;
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({
+        targets: ['example.com:99999', 'example.com:443abc', '::1', 'localhost', 'Example.com', 'example.com.:443', '[2606:4700:4700::1111]:443'],
+      }),
+    );
+    assert.deepEqual(loadConfig().targets, ['example.com:443', '[2606:4700:4700::1111]:443']);
+    for (const targets of [[], ['localhost', '127.0.0.1', '[::1]']]) {
+      fs.writeFileSync(configPath, JSON.stringify({ targets }));
+      assert.deepEqual(loadConfig().targets, []);
+    }
+    fs.writeFileSync(configPath, JSON.stringify({ targets: Array.from({ length: 55 }, (_, i) => `host${i}.example`) }));
+    assert.equal(loadConfig().targets.length, 50);
+    fs.writeFileSync(configPath, JSON.stringify({ targets: null }));
+    assert.deepEqual(loadConfig().targets, DEFAULTS.targets);
+  });
+
+  it('drops unknown keys from runtime and persisted config', () => {
+    const configPath = process.env.WINNOW_CONFIG!;
+    fs.writeFileSync(configPath, JSON.stringify({ secret: 'private' }));
+    assert.equal('secret' in loadConfig(), false);
+    assert.equal('secret' in updateConfig({ retries: 2 }), false);
+    assert.equal('secret' in JSON.parse(fs.readFileSync(configPath, 'utf8')), false);
+  });
+
+  it('keeps a configured port when environment overrides are invalid', () => {
+    fs.writeFileSync(process.env.WINNOW_CONFIG!, JSON.stringify({ port: 9090 }));
+    for (const value of ['8080.5', '80abc']) {
+      process.env.PORT = value;
+      process.env.WINNOW_PORT = value;
+      assert.equal(loadConfig().port, 9090);
+    }
+    delete process.env.PORT;
+    delete process.env.WINNOW_PORT;
+  });
+
+  it('persists internal proxy paths relatively and external paths absolutely', () => {
+    const configPath = process.env.WINNOW_CONFIG!;
+    const internal = path.join(dir, 'lists', 'proxies.txt');
+    fs.writeFileSync(configPath, JSON.stringify({ proxyFile: internal }));
+    assert.equal(updateConfig({ retries: 2 }).proxyFile, internal);
+    assert.equal(JSON.parse(fs.readFileSync(configPath, 'utf8')).proxyFile, path.join('lists', 'proxies.txt'));
+    const external = path.join(path.dirname(dir), 'external-proxies.txt');
+    fs.writeFileSync(configPath, JSON.stringify({ proxyFile: external }));
+    assert.equal(updateConfig({ retries: 2 }).proxyFile, external);
+    assert.equal(JSON.parse(fs.readFileSync(configPath, 'utf8')).proxyFile, external);
+  });
+
+  it('adjusts banMaxMs to banBaseMs when the maximum is smaller', () => {
+    fs.writeFileSync(process.env.WINNOW_CONFIG!, JSON.stringify({ banBaseMs: 60000, banMaxMs: 30000 }));
+    assert.equal(loadConfig().banMaxMs, 60000);
   });
 });
 
