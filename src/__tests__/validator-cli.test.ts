@@ -1,8 +1,36 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import { redactProxy } from '../proxy/redact.js';
 import { parseProxyForTcp, tcpCheck } from '../validator/checks/tcp.js';
-import { buildOptionsFromConfig, validateFile } from '../validator/index.js';
+import { buildOptionsFromConfig, validateFile, writeValidatorOutputs } from '../validator/index.js';
+
+describe('validator outputs', () => {
+  it('clears stale proxies and writes private JSON when no proxies are valid', async () => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'winnow-validator-output-'));
+    try {
+      const output = path.join(directory, 'proxies.txt');
+      const json = path.join(directory, 'results.json');
+      await fs.writeFile(output, '# keep\nhttp://stale:80\n');
+      await writeValidatorOutputs({ total: 1, valid: [], invalid: [{ proxy: 'http://user:secret@host:80', reason: 'failed' }], results: [] }, output, json);
+
+      assert.equal(await fs.readFile(output, 'utf8'), '# keep\n');
+      assert.equal((await fs.stat(json)).mode & 0o777, 0o600);
+      assert.deepEqual(JSON.parse(await fs.readFile(json, 'utf8')), {
+        total: 1,
+        valid: 0,
+        invalid: 1,
+        validProxies: [],
+        invalidProxies: [{ proxy: 'http://user:secret@host:80', reason: 'failed' }],
+        reasons: { failed: 1 },
+      });
+    } finally {
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+});
 
 // what makes the validator CLI and dashboard validation respect config.json.
 describe('buildOptionsFromConfig', () => {
