@@ -295,7 +295,7 @@ describe('updateConfig', () => {
     const configPath = process.env.WINNOW_CONFIG!;
     const originalSync = fs.fsyncSync;
     let directoryError = 'EINVAL';
-    const sync = mock.method(fs, 'fsyncSync', (fd) => {
+    const sync = mock.method(fs, 'fsyncSync', (fd: number) => {
       if (fs.fstatSync(fd).isDirectory()) throw Object.assign(new Error('directory sync failed'), { code: directoryError });
       originalSync(fd);
     });
