@@ -5,7 +5,90 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { redactProxy } from '../proxy/redact.js';
 import { parseProxyForTcp, tcpCheck } from '../validator/checks/tcp.js';
-import { buildOptionsFromConfig, validateFile, writeValidatorOutputs } from '../validator/index.js';
+import { buildOptionsFromConfig, parseValidatorArgs, validateFile, writeValidatorOutputs } from '../validator/index.js';
+import { runValidation } from '../validator/runner.js';
+
+describe('validator argument parsing', () => {
+  it('accepts aliases, equals values, and positional paths after the terminator', () => {
+    const parsed = parseValidatorArgs(['--mode=quick', '-t', '20', '--base-url=https://example.com/path/', '--tls-host=[::1]', '--', '-proxies']);
+    assert.equal(parsed.proxyFile, '-proxies');
+    assert.equal(parsed.overrides.mode, 'quick');
+    assert.equal(parsed.overrides.threads, 20);
+    assert.equal(parsed.overrides.baseUrl, 'https://example.com/path');
+    assert.equal(parsed.overrides.tlsHost, '::1');
+  });
+
+  it('rejects invalid and ambiguous arguments', () => {
+    for (const args of [
+      ['--unknown'],
+      ['-x'],
+      ['--threads', '20abc'],
+      ['--threads', '201'],
+      ['--threads', '2.5'],
+      ['--threads', '1e3'],
+      ['--threads', '--mode', 'quick'],
+      ['first', 'second'],
+      ['--file', 'first', 'first'],
+      ['--mode', 'bad'],
+      ['--base-url', 'file:///tmp'],
+      ['--base-url', 'http://example.com/?q=1'],
+      ['--base-url', 'http://user:pass@example.com'],
+      ['--tls-host', 'example.com:443'],
+      ['--tls-host', 'example.com/path'],
+      ['--tls-host', 'bad\nhost'],
+    ]) {
+      assert.throws(() => parseValidatorArgs(args), Error, args.join(' '));
+    }
+  });
+
+  it('enforces every numeric range', () => {
+    for (const [flag, min, max] of [
+      ['--threads', 1, 200],
+      ['--timeout', 500, 30000],
+      ['--max-latency', 500, 30000],
+      ['--connect-timeout', 1, 30],
+      ['--ttfb-ratio', 1, 100],
+      ['--max-gap', 0, 60000],
+      ['--tls-port', 1, 65535],
+      ['--throttle', 0, 5000],
+    ] as const) {
+      assert.doesNotThrow(() => parseValidatorArgs([flag, String(min)]));
+      assert.doesNotThrow(() => parseValidatorArgs([flag, String(max)]));
+      assert.throws(() => parseValidatorArgs([flag, String(min - 1)]));
+      assert.throws(() => parseValidatorArgs([flag, String(max + 1)]));
+    }
+  });
+});
+
+describe('runValidation worker accounting', () => {
+  const proxies = ['invalid-one', 'invalid-two', 'invalid-three'];
+
+  it('continues the queue and counts each result once when progress always throws', async () => {
+    const done: number[] = [];
+    const result = await runValidation(proxies, buildOptionsFromConfig({}, { threads: 1, throttle: 0 }), (_result, stats) => {
+      done.push(stats.done);
+      throw new Error('progress failed');
+    });
+    assert.deepEqual(done, [1, 2, 3]);
+    assert.equal(result.results.length, 3);
+    assert.equal(result.invalid.length, 3);
+    assert.deepEqual(
+      result.invalid.map((entry) => entry.proxy),
+      proxies,
+    );
+  });
+
+  it('processes the queue with invalid thread counts and returns empty for an empty queue', async () => {
+    const opts = buildOptionsFromConfig({}, { throttle: 0 });
+    for (const threads of [Number.NaN, Infinity, -1, 1.5, 201]) {
+      opts.threads = threads;
+      const result = await runValidation(proxies, opts);
+      assert.equal(result.invalid.length, 3);
+      assert.equal(result.results.length, 3);
+    }
+    assert.deepEqual(await runValidation([], opts), { valid: [], invalid: [], results: [] });
+  });
+});
 
 describe('validator outputs', () => {
   it('clears stale proxies and writes private JSON when no proxies are valid', async () => {
