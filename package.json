@@ -38,7 +38,7 @@
   },
   "allowScripts": {
     "better-sqlite3@13.2.0": true,
-    "lefthook@2.3.1": true,
+    "lefthook@2.3.2": true,
     "esbuild@0.28.1": true
   }
 }
