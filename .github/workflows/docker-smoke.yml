@@ -16,6 +16,8 @@ on:
       - src/pid.ts
       - src/index.ts
       - scripts/docker-smoke.sh
+      - scripts/healthcheck.mjs
+      - tsconfig.build.json
       - .github/workflows/docker-smoke.yml
   push:
     branches: [master, main]
@@ -30,6 +32,8 @@ on:
       - src/pid.ts
       - src/index.ts
       - scripts/docker-smoke.sh
+      - scripts/healthcheck.mjs
+      - tsconfig.build.json
       - .github/workflows/docker-smoke.yml
   workflow_dispatch:
 
@@ -37,5 +41,5 @@ jobs:
   docker-smoke:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: bash scripts/docker-smoke.sh
