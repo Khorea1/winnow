@@ -8,9 +8,64 @@ const LEVEL_MAP: Record<LogLevel, number> = {
   warn: 2,
   error: 3,
 };
+const warnedLevels = new Set<string>();
+
+function handleStderrError(error: NodeJS.ErrnoException): void {
+  if (error.code !== 'EPIPE') throw error;
+  process.stderr.once('error', handleStderrError);
+}
+
+process.stderr.once('error', handleStderrError);
+
+function writeStderr(text: string): void {
+  try {
+    // Logs stay on stderr so stdout remains available for program output.
+    process.stderr.write(text);
+  } catch {
+    // Logging must not interrupt the caller.
+  }
+}
+
 function resolveMinLevel(): number {
-  const env = (process.env.LOG_LEVEL || 'info').toLowerCase() as LogLevel;
-  return LEVEL_MAP[env] ?? LEVEL_MAP.info;
+  const raw = process.env.LOG_LEVEL?.trim() || 'info';
+  const level = raw.toLowerCase();
+  if (Object.hasOwn(LEVEL_MAP, level)) return LEVEL_MAP[level as LogLevel];
+  if (!warnedLevels.has(raw)) {
+    warnedLevels.add(raw);
+    writeStderr(`Invalid LOG_LEVEL ${JSON.stringify(redactProxy(raw))}; using info\n`);
+  }
+  return LEVEL_MAP.info;
+}
+
+function sanitize(value: unknown, seen = new WeakMap<object, unknown>()): unknown {
+  if (typeof value === 'string') return redactProxy(value);
+  if (typeof value === 'bigint') return value.toString();
+  if (value === null || typeof value !== 'object') return value;
+  if (value instanceof Date) return value;
+  const previous = seen.get(value);
+  if (previous) return '[circular]';
+  if (value instanceof Error) {
+    const result: Record<string, unknown> = {};
+    seen.set(value, result);
+    for (const key of ['name', 'message', 'stack'] as const) {
+      try {
+        result[key] = sanitize(value[key], seen);
+      } catch {
+        result[key] = '[unreadable]';
+      }
+    }
+    return result;
+  }
+  const result: Record<string, unknown> | unknown[] = Array.isArray(value) ? [] : Object.create(null);
+  seen.set(value, result);
+  for (const key of Object.keys(value)) {
+    try {
+      (result as Record<string, unknown>)[redactProxy(key)] = sanitize((value as Record<string, unknown>)[key], seen);
+    } catch {
+      (result as Record<string, unknown>)[redactProxy(key)] = '[unreadable]';
+    }
+  }
+  return result;
 }
 
 function formatTime(d: Date): string {
@@ -32,55 +87,39 @@ export interface Logger {
 }
 
 export function createLogger(name: string): Logger {
-  const minLevel = resolveMinLevel();
-
   function log(level: LogLevel, ctx: Record<string, unknown>, msg: string): void {
-    if (LEVEL_MAP[level] < minLevel) return;
-    const entry: Record<string, unknown> = {
-      time: formatTime(new Date()),
-      level: level.toUpperCase(),
-      name,
-      msg: redactProxy(msg),
-    };
-    for (const [k, v] of Object.entries(ctx)) {
-      // Avoid collisions with built-in fields
-      if (k === 'time' || k === 'level' || k === 'name' || k === 'msg' || k === '_jsonError' || k === '_circular') continue;
-      entry[k] = v;
-    }
-    let jsonStr = '';
-    let jsonError: string | undefined;
     try {
-      // Redact at the output boundary, including nested error context, so
-      // health state and upstream identifiers retain their original values.
-      jsonStr = JSON.stringify(entry, (_key, value: unknown) => (typeof value === 'string' ? redactProxy(value) : value));
-    } catch (e) {
-      jsonError = redactProxy(e instanceof Error ? e.message : String(e));
-    }
-    if (jsonError) {
+      if (LEVEL_MAP[level] < resolveMinLevel()) return;
+      const entry: Record<string, unknown> = {
+        time: formatTime(new Date()),
+        level: level.toUpperCase(),
+        name,
+        msg: redactProxy(msg),
+      };
+      for (const k of Object.keys(ctx)) {
+        if (k === 'time' || k === 'level' || k === 'name' || k === 'msg' || k === '_jsonError' || k === '_circular') continue;
+        try {
+          entry[redactProxy(k)] = ctx[k];
+        } catch {
+          entry[redactProxy(k)] = '[unreadable]';
+        }
+      }
+      let jsonStr: string;
       try {
+        jsonStr = JSON.stringify(sanitize(entry));
+      } catch (e) {
         jsonStr = JSON.stringify({
           time: entry.time,
           level: entry.level,
-          name: entry.name,
+          name: redactProxy(name),
           msg: entry.msg,
-          _jsonError: jsonError,
-          _circular: true,
-        });
-      } catch {
-        jsonStr = JSON.stringify({
-          time: entry.time || new Date().toISOString(),
-          level: entry.level || 'ERROR',
-          name: entry.name || 'logger',
-          msg: entry.msg || 'logging error',
-          _jsonError: jsonError,
+          _jsonError: redactProxy(e instanceof Error ? e.message : String(e)),
           _circular: true,
         });
       }
-    }
-    try {
-      process.stderr.write(`${jsonStr}\n`);
+      writeStderr(`${jsonStr}\n`);
     } catch {
-      // Swallow write errors
+      // Logging must not interrupt the caller.
     }
   }
 

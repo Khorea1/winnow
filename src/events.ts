@@ -25,8 +25,8 @@ export class EventLog {
   private listeners: Set<(e: ProxyEvent) => void> = new Set();
 
   constructor(maxSize = 2000) {
-    this._max = maxSize;
-    this._buffer = new Array(maxSize);
+    this._max = Number.isFinite(maxSize) && maxSize >= 1 ? Math.min(Math.floor(maxSize), 100000) : 2000;
+    this._buffer = new Array(this._max);
   }
 
   subscribe(fn: (e: ProxyEvent) => void): () => void {
@@ -41,6 +41,8 @@ export class EventLog {
     const e: ProxyEvent = {
       ...event,
       proxy: publicProxyKey(event.proxy),
+      target: redactProxyText(event.target),
+      ...(event.errorCode ? { errorCode: redactProxyText(event.errorCode) } : {}),
       ...(event.error ? { error: redactProxyText(event.error) } : {}),
       ...(event.detail ? { detail: redactProxyText(event.detail) } : {}),
       id: this.nextId++,
@@ -61,14 +63,14 @@ export class EventLog {
       queueMicrotask(() => {
         for (const fn of listeners) {
           try {
-            fn(e);
+            if (this.listeners.has(fn)) fn({ ...e });
           } catch {
             /* listener errors never crash the app */
           }
         }
       });
     }
-    return e;
+    return { ...e };
   }
 
   static safePush(el: EventLog | undefined, event: Omit<ProxyEvent, 'id' | 'ts'>): void {
@@ -87,7 +89,7 @@ export class EventLog {
     for (let i = 0; i < count; i++) {
       const idx = (this._head - 1 - i + this._max) % this._max;
       const entry = this._buffer[idx];
-      if (entry) result.push(entry);
+      if (entry) result.push({ ...entry });
     }
     return result;
   }
