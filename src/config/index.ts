@@ -324,7 +324,8 @@ export function updateConfig(patch: Partial<RotatorConfig>, currentRuntime?: Par
     if (stat.isSymbolicLink()) configPath = fs.realpathSync(configPath);
     mode = fs.statSync(configPath).mode & 0o7777;
     const parsed: unknown = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) current = { ...(parsed as Record<string, unknown>) };
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('config file is not a JSON object; refusing to overwrite it');
+    current = { ...(parsed as Record<string, unknown>) };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     if (fs.existsSync(configPath) || fs.lstatSync(configPath, { throwIfNoEntry: false })?.isSymbolicLink()) throw error;

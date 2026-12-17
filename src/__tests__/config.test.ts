@@ -253,6 +253,9 @@ describe('updateConfig', () => {
     fs.writeFileSync(configPath, bytes);
     assert.throws(() => updateConfig({ retries: 3 }));
     assert.deepEqual(fs.readFileSync(configPath), bytes);
+    fs.writeFileSync(configPath, '[1,2]');
+    assert.throws(() => updateConfig({ retries: 3 }), /not a JSON object/);
+    assert.equal(fs.readFileSync(configPath, 'utf8'), '[1,2]');
     fs.unlinkSync(configPath);
   });
 
