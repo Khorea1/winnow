@@ -16,6 +16,7 @@ IMAGE="winnow-smoke:${SUFFIX}"
 CONTAINER="winnow-smoke-${SUFFIX}"
 DATA_DIR="$(mktemp -d)"
 PROXY="http://198.51.100.10:8080"
+NEW_PROXY="http://198.51.100.11:8080"
 SEEDED_SUCCESSES=42
 
 cleanup() {
@@ -106,7 +107,7 @@ wait_healthy
 assert_stats 1 "after first boot (migrated v1 -> current)"
 
 echo "==> writing new state (hot-reload a second proxy) and waiting for flush"
-printf '%s\n%s\n' "$PROXY" "http://198.51.100.11:8080" >"$DATA_DIR/proxies.txt"
+printf '%s\n%s\n' "$PROXY" "$NEW_PROXY" >"$DATA_DIR/proxies.txt"
 chmod 0666 "$DATA_DIR/proxies.txt"
 for _ in $(seq 1 30); do
   total="$(stats | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>console.log(JSON.parse(d).total))" || echo 0)"
@@ -120,6 +121,20 @@ sleep 6
 echo "==> killing (crash simulation) and asserting restart + write survived"
 docker kill "$CONTAINER" >/dev/null
 docker rm "$CONTAINER" >/dev/null
+# Before the app can reconstruct the entry from proxies.txt, prove the
+# second proxy has its own committed row. Keep the WAL beside the DB.
+docker run --rm --network none -i -v "$DATA_DIR:/srv/data" \
+  -e "NEW_PROXY=$NEW_PROXY" "$IMAGE" node - <<'JS'
+const Database = require('better-sqlite3');
+const db = new Database('/srv/data/proxies.db', { readonly: true, fileMustExist: true });
+try {
+  const row = db.prepare('SELECT 1 FROM proxy_health WHERE proxy = ? AND target = ?')
+    .get(process.env.NEW_PROXY, '*');
+  if (!row) throw new Error('new proxy row missing after crash: ' + process.env.NEW_PROXY);
+} finally {
+  db.close();
+}
+JS
 start
 wait_healthy
 assert_stats 2 "after restart"
