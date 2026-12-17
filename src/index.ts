@@ -3,7 +3,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadConfig, resolveDataDir } from './config/index.js';
+import { isLoopbackHost, loadConfig, resolveBindHost, resolveDataDir } from './config/index.js';
 import { registerDashboard } from './dashboard/index.js';
 import { initDb, startIncrementalVacuum } from './db/index.js';
 import { EventLog } from './events.js';
@@ -81,6 +81,7 @@ if (cliConfig?.trim()) {
 }
 
 // Load config (with CLI/Custom overrides)
+const bindHost = resolveBindHost();
 const config = loadConfig();
 
 // Apply CLI overrides to config (only when the flag was actually passed)
@@ -333,11 +334,14 @@ if (pidClaim === 'unavailable') logger.warn({ pidPath }, 'could not claim PID fi
 // Initial load
 load();
 // Start server — wrap in error handling for EADDRINUSE etc.
-if (!process.env.WINNOW_TOKEN && !process.env.DASHBOARD_TOKEN && !process.env.API_TOKEN) {
-  logger.warn({}, 'no dashboard token configured (WINNOW_TOKEN): dashboard/API are open to anyone who can reach this port');
+if (!isLoopbackHost(bindHost) && !process.env.WINNOW_TOKEN && !process.env.DASHBOARD_TOKEN && !process.env.API_TOKEN) {
+  logger.warn({ host: bindHost }, 'WINNOW_HOST is non-loopback and WINNOW_TOKEN is unset: proxy and dashboard are open to the network');
 }
-server.listen(config.port, '0.0.0.0', () => {
-  logger.info({ port: config.port, file: config.proxyFile, retries: config.retries, timeout: config.timeout, targets: config.targets }, 'server started');
+server.listen(config.port, bindHost, () => {
+  logger.info(
+    { host: bindHost, port: config.port, file: config.proxyFile, retries: config.retries, timeout: config.timeout, targets: config.targets },
+    'server started',
+  );
 });
 // Watch for file changes (inotify on Linux — instant vs polling)
 // Debounce: fs.watch can fire multiple events for a single save

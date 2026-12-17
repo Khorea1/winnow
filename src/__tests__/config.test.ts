@@ -3,7 +3,27 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it, mock } from 'node:test';
-import { DEFAULTS, loadConfig, type RotatorConfig, updateConfig } from '../config/index.js';
+import { DEFAULTS, isLoopbackHost, loadConfig, type RotatorConfig, resolveBindHost, updateConfig } from '../config/index.js';
+
+describe('bind host', () => {
+  it('defaults to loopback and accepts trimmed overrides', () => {
+    assert.equal(resolveBindHost({}), '127.0.0.1');
+    assert.equal(resolveBindHost({ WINNOW_HOST: '  ' }), '127.0.0.1');
+    assert.equal(resolveBindHost({ WINNOW_HOST: ' 0.0.0.0 ' }), '0.0.0.0');
+    assert.equal(resolveBindHost({ WINNOW_HOST: '::1' }), '::1');
+  });
+
+  it('rejects unsafe host values', () => {
+    for (const host of ['foo bar', 'foo/bar', 'user@host']) {
+      assert.throws(() => resolveBindHost({ WINNOW_HOST: host }), /WINNOW_HOST/);
+    }
+  });
+
+  it('recognizes loopback hosts', () => {
+    for (const host of ['127.0.0.1', '127.255.255.255', '::1', 'LOCALHOST']) assert.equal(isLoopbackHost(host), true);
+    for (const host of ['128.0.0.1', '0.0.0.0', 'example.com']) assert.equal(isLoopbackHost(host), false);
+  });
+});
 
 describe('DEFAULTS', () => {
   it('has expected default port', () => {
