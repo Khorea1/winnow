@@ -179,10 +179,9 @@ describe('isBlockedTarget', () => {
     assert.equal(isBlockedTarget('2606:4700:4700::1111'), false);
   });
 
-  it('allows ULA (fc00::/7)', () => {
-    // ULA is NOT blocked by design — internal networks legitimately use it
-    assert.equal(isBlockedTarget('fd00::1'), false);
-    assert.equal(isBlockedTarget('fc00::1'), false);
+  it('blocks ULA (fc00::/7)', () => {
+    assert.equal(isBlockedTarget('fd00::1'), true);
+    assert.equal(isBlockedTarget('fc00::1'), true);
   });
 
   it('allows public hostnames', () => {

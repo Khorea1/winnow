@@ -1,11 +1,24 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { createLogger } from '../logger.js';
 import { isBlockedTarget } from '../proxy/ssrf.js';
 import { canonicalTargetKey } from '../proxy/targetKey.js';
 
 const logger = createLogger('config');
+export function resolveBindHost(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = env.WINNOW_HOST?.trim() || '127.0.0.1';
+  const host = raw.startsWith('[') && raw.endsWith(']') ? raw.slice(1, -1) : raw;
+  if (/[\s/@\\?#]/.test(host)) throw new Error('Invalid WINNOW_HOST: expected a hostname or IP address');
+  return host;
+}
+
+export function isLoopbackHost(host: string): boolean {
+  const h = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  return h.toLowerCase() === 'localhost' || h === '::1' || (net.isIPv4(h) && h.startsWith('127.'));
+}
+
 // Config resolution path: WINNOW_CONFIG env > --config cli flag (set in index.ts) > default.
 // Default respects WINNOW_DATA_DIR / DATA_DIR / cwd.
 export function resolveDataDir(): string {

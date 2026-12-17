@@ -26,6 +26,8 @@ services:
       # Optional: bind your proxy file directly:
       # - ./scrapped.txt:/srv/data/scrapped.txt:ro
     environment:
+      # Listen on container interfaces so the published port is reachable.
+      - WINNOW_HOST=0.0.0.0
       - WINNOW_DATA_DIR=/srv/data
       - WINNOW_CONFIG=/srv/data/config.json
       - WINNOW_PORT=${WINNOW_PORT:-8080}

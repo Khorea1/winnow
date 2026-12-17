@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import net, { type AddressInfo } from 'node:net';
 import { describe, it } from 'node:test';
-import { publicProxyKey, redactProxyText } from '../proxy/redact.js';
+import { publicProxyKey, redactProxy, redactProxyText } from '../proxy/redact.js';
 import { buildOptionsFromConfig } from '../validator/index.js';
 import { runValidation } from '../validator/runner.js';
 import type { ProxyResult } from '../validator/types.js';
@@ -70,8 +70,18 @@ it('keeps raw proxy keys in validation callbacks but redacts returned display re
 });
 
 describe('redactProxy', () => {
-  it('masks userinfo across scheme spellings and empty parts', async () => {
-    const { redactProxy } = await import('../proxy/redact.js');
+  it('masks credentials in malformed userinfo, sensitive query values and path segments idempotently', () => {
+    const input = 'http://alice:se/cret:more@host:3128/token/abc?token=abc&x=1&credential_id=xyz';
+    const expected = 'http://***:***@host:3128/token/***?token=***&x=1&credential_id=***';
+    assert.equal(redactProxy(input), expected);
+    assert.equal(redactProxy(expected), expected);
+    for (const key of ['password', 'passwd', 'pass', 'pwd', 'token', 'secret', 'auth', 'api_key', 'access_token', 'credentials']) {
+      assert.equal(redactProxy(`http://host/${key}/abc?${key}=xyz`), `http://host/${key}/***?${key}=***`);
+    }
+    assert.equal(redactProxy('http://host/path?x=1'), 'http://host/path?x=1');
+  });
+
+  it('masks userinfo across scheme spellings and empty parts', () => {
     assert.equal(redactProxy('HTTP://alice:secret@proxy.example:3128'), 'HTTP://***:***@proxy.example:3128');
     assert.equal(redactProxy('socks5+tls://alice:secret@proxy.example:1080'), 'socks5+tls://***:***@proxy.example:1080');
     assert.equal(redactProxy('alice@proxy.example:3128'), '***:***@proxy.example:3128');

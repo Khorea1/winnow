@@ -5,11 +5,7 @@ import { createLogger } from '../logger.js';
 const logger = createLogger('ssrf');
 
 // ── SSRF prevention ─────────────────────────────────────────────────────────
-// Blocked ranges for proxy CONNECT/HTTP targets:
-// IPv4: loopback 127/8, link-local 169.254/16, RFC 1918 (10/8, 172.16/12,
-// 192.168/16), RFC 6598 CGNAT (100.64/10). Hostnames: localhost, *.local,
-// *.internal. IPv6: loopback ::1, link-local fe80::/10, IPv4-mapped private ranges via ::ffff:.
-// ULA (fc00::/7) is NOT blocked — internal networks legitimately use it.
+// Block private and special-use targets, including translated IPv4 addresses.
 
 function normalizeIPv6(host: string): string {
   // Only call after net.isIPv6(host) confirmed true
@@ -67,45 +63,30 @@ export function isBlockedTarget(host: string): boolean {
     if (a === 100 && b >= 64 && b <= 127) return true; // RFC 6598 CGNAT
     if (a === 172 && b >= 16 && b <= 31) return true; // RFC 1918 172.16/12
     if (a === 192 && b === 168) return true; // RFC 1918 192.168/16
+    if (a === 192 && b === 0 && Number(m[3]) === 0) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a >= 240 && a <= 255) return true;
   }
   // IPv6 checks
   if (net.isIPv6(cleanHost)) {
     const normalized = normalizeIPv6(cleanHost);
-    // The first 10 bits identify fe80::/10; retain normalized form for remaining checks.
-    const firstGroup = Number.parseInt(normalized, 16);
-    if ((firstGroup & 0xffc0) === 0xfe80) return true; // IPv6 link-local fe80::/10
-    // IPv6 loopback full form (both ::1 and zero-padded forms)
-    if (normalized === '0:0:0:0:0:0:0:1') return true;
-    // Handle all forms of embedded IPv4 addresses for SSRF prevention:
-    // - IPv4-mapped IPv6 (::ffff:1.2.3.4 → 1.2.3.4)
-    // - Expanded forms (0:0:0:0:0:ffff:1.2.3.4)
-    // - IPv4-compatible (::1.2.3.4)
-    const v4Match = lower.match(/(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
-    if (v4Match && net.isIPv4(v4Match[1]!)) {
-      return isBlockedTarget(v4Match[1]!);
-    }
+    const words = normalized.split(':').map((word) => Number.parseInt(word, 16));
+    const [a = 0, b = 0, c = 0, d = 0, e = 0, f = 0, g = 0, h = 0] = words;
+    if ((a & 0xffc0) === 0xfe80 || (a & 0xfe00) === 0xfc00 || (a & 0xff00) === 0xff00) return true;
+    if (a === 0x100 && b === 0 && c === 0 && d === 0) return true;
+    if (a === 0x2001 && b === 0xdb8) return true;
+    if (normalized === '0:0:0:0:0:0:0:1' || normalized === '0:0:0:0:0:0:0:0') return true;
 
-    // Hex-encoded IPv4-mapped IPv6 (::ffff:7f00:1 → 127.0.0.1)
-    // This form doesn't contain dot-decimal so the regex above won't catch it.
-    // After normalization, even expanded forms like 0:0:0:0:0:ffff:7f00:1
-    // have the same prefix so they're caught here.
-    const V4MAPPED_PREFIX = '0:0:0:0:0:ffff:';
-    if (normalized.startsWith(V4MAPPED_PREFIX)) {
-      const v4part = normalized.slice(V4MAPPED_PREFIX.length);
-      // Dot-decimal: ::ffff:127.0.0.1
-      if (net.isIPv4(v4part)) {
-        return isBlockedTarget(v4part);
-      }
-      // Hex-encoded: ::ffff:7f00:1 → 127.0.0.1
-      if (/^[0-9a-f]{1,4}:[0-9a-f]{1,4}$/.test(v4part)) {
-        const [h1 = 0, h2 = 0] = v4part.split(':').map((h) => parseInt(h || '0', 16));
-        const a = (h1 >> 8) & 0xff;
-        const b = h1 & 0xff;
-        const c = (h2 >> 8) & 0xff;
-        const d = h2 & 0xff;
-        return isBlockedTarget(`${a}.${b}.${c}.${d}`);
-      }
-    }
+    let ipv4: number[] | undefined;
+    if (a === 0x2002) ipv4 = [b >> 8, b & 255, c >> 8, c & 255];
+    else if (a === 0x64 && b === 0xff9b && c === 1) ipv4 = [d >> 8, d & 255, e & 255, f >> 8];
+    else if (
+      (a === 0x64 && b === 0xff9b && c === 0 && d === 0 && e === 0 && f === 0) ||
+      (a === 0 && b === 0 && c === 0 && d === 0 && ((e === 0 && (f === 0 || f === 0xffff)) || (e === 0xffff && f === 0))) ||
+      /\d+\.\d+\.\d+\.\d+$/.test(cleanHost)
+    )
+      ipv4 = [g >> 8, g & 255, h >> 8, h & 255];
+    if (ipv4) return isBlockedTarget(ipv4.join('.'));
   }
   // Additional blocked hostnames for SSRF protection (pre-DNS)
   // Cloud metadata endpoints

@@ -3,6 +3,37 @@ import dns from 'node:dns';
 import { describe, it } from 'node:test';
 import { isBlockedTarget, resolveTargetAddress } from '../proxy/ssrf.js';
 
+describe('special-use and translated targets', () => {
+  it('blocks special ranges and preserves adjacent public addresses', () => {
+    for (const host of [
+      '198.18.0.0',
+      '198.19.255.255',
+      '192.0.0.1',
+      '240.0.0.0',
+      '255.255.255.255',
+      'fc00::1',
+      'fd00:ec2::254',
+      'ff02::1',
+      '100::1',
+      '2001:db8::1',
+    ]) {
+      assert.equal(isBlockedTarget(host), true, host);
+    }
+    for (const host of ['198.17.255.255', '198.20.0.0', '192.0.1.1', '239.255.255.255', 'fec0::1', '2606:4700:4700::1111', '8.8.8.8']) {
+      assert.equal(isBlockedTarget(host), false, host);
+    }
+  });
+
+  it('checks embedded IPv4 in translated addresses', () => {
+    for (const host of ['64:ff9b::a9fe:a9fe', '64:ff9b::169.254.169.254', '64:ff9b:1:a9fe:a9:fe00::', '2002:a9fe:a9fe::1', '::ffff:0:7f00:1']) {
+      assert.equal(isBlockedTarget(host), true, host);
+    }
+    for (const host of ['64:ff9b::808:808', '64:ff9b:1:808:8:800::', '2002:808:808::1', '::ffff:0:808:808']) {
+      assert.equal(isBlockedTarget(host), false, host);
+    }
+  });
+});
+
 describe('isBlockedTarget — IPv4', () => {
   it('blocks 127.0.0.1 (loopback)', () => {
     assert.equal(isBlockedTarget('127.0.0.1'), true);
@@ -46,8 +77,8 @@ describe('isBlockedTarget — IPv6 native', () => {
     assert.equal(isBlockedTarget('::'), true);
   });
 
-  it('does not block fc00::1 (ULA — not blocked per design)', () => {
-    assert.equal(isBlockedTarget('fc00::1'), false);
+  it('blocks fc00::1 (ULA)', () => {
+    assert.equal(isBlockedTarget('fc00::1'), true);
   });
 
   it('blocks fe80::/10 link-local addresses', () => {

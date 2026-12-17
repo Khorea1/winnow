@@ -53,7 +53,7 @@ The name is also a deliberate counterweight to tools that call themselves "rotat
 - **Real-time dashboard** — SSE-powered web UI with live event log, pool stats, score-sorted proxy table, spectrum bar, and validation runner. English and Portuguese, auto-detected from the browser.
 - **REST API** — stats, health data, proxy removal, config hot-reload, validation runs.
 - **Prometheus metrics** — authenticated `/metrics` exposes pool health, active connections, saturation rejects, and request totals with fixed cardinality and no proxy addresses.
-- **SSRF protection** — private ranges (`127/8`, RFC 1918, link-local, RFC 6598), `localhost`, `*.local`, `*.internal`, and IPv6 loopback are blocked at the CONNECT/HTTP dial layer. Winnow resolves a hostname once per request, rejects it if any returned IP is blocked, and pins a validated address for every upstream retry. CONNECT, SOCKS5 and plain-HTTP forwarding use that address while preserving the original HTTP Host and TLS SNI. DNS failures fail closed without penalizing upstream health. Egress firewall restrictions remain recommended as defense in depth.
+- **SSRF protection** — private and special-use IPv4 ranges, IPv6 loopback, link-local, ULA, multicast, discard and documentation ranges, and `localhost`, `*.local` and `*.internal` are blocked at the CONNECT/HTTP dial layer. Embedded IPv4 addresses in mapped and translation formats are checked too. Winnow resolves a hostname once per request, rejects it if any returned IP is blocked, and pins a validated address for every upstream retry. CONNECT, SOCKS5 and plain-HTTP forwarding use that address while preserving the original HTTP Host and TLS SNI. DNS failures fail closed without penalizing upstream health. Egress firewall restrictions remain recommended as defense in depth.
 - **HTTP CONNECT and HTTP GET proxy modes** — tunnels HTTPS via CONNECT and forwards plain HTTP via GET, with hop-by-hop header filtering per RFC 2616 §13.5.1.
 - **Docker** — multi-stage build, non-root user, `__stats` healthcheck, persistent volume.
 
@@ -209,13 +209,15 @@ npm start
 
 Point your browser to `http://localhost:8080/dashboard`. Use Winnow as your HTTP proxy at `http://localhost:8080`.
 
+Winnow binds to `127.0.0.1` by default. Set `WINNOW_HOST=0.0.0.0` to listen on all IPv4 interfaces, or set it to another local address. A non-loopback bind without `WINNOW_TOKEN` leaves both the proxy and dashboard open to the network.
+
 ### Docker
 
 ```bash
 docker compose up --build -d
 ```
 
-`docker-compose.yml` builds the `winnow:local` image, mounts the persistent `winnow-data` volume at `/srv/data` (where `config.json` and `proxies.txt` live), and runs an authenticated `__stats` healthcheck when dashboard tokens are configured. Bind-mount your own `proxies.txt` if you prefer external editing. Set `WINNOW_PORT=9090 docker compose up --build -d` to change both the container listener and published host port; the healthcheck follows that port.
+`docker-compose.yml` builds the `winnow:local` image, mounts the persistent `winnow-data` volume at `/srv/data` (where `config.json` and `proxies.txt` live), and runs an authenticated `__stats` healthcheck when dashboard tokens are configured. Compose explicitly sets `WINNOW_HOST=0.0.0.0` and publishes the port on the host, exposing the proxy and dashboard to the network unless access is restricted. Set `WINNOW_TOKEN` and restrict the published port as appropriate. Bind-mount your own `proxies.txt` if you prefer external editing. Set `WINNOW_PORT=9090 docker compose up --build -d` to change both the container listener and published host port; the healthcheck follows that port.
 
 If upgrading from the previous `rotator` service, set `WINNOW_DATA_VOLUME` to the **existing** Docker volume name before starting the new service (usually `<project>_rotator-data`, check with `docker volume ls`). For example, `WINNOW_DATA_VOLUME=winnow_rotator-data docker compose up --build -d` reuses that volume and keeps its SQLite history, config, and proxy list. Renaming the Compose service also changes the container name. Avoid removing the old volume before confirming your data is present.
 
