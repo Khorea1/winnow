@@ -56,18 +56,36 @@ export interface PoolOptions {
   getProxies: () => ParsedProxy[];
 }
 
-export function pickMany(proxies: ParsedProxy[], health: HealthStore, n: number, forTarget: string | undefined, maxErrors: number): ParsedProxy[] {
+export function pickMany(
+  proxies: ParsedProxy[],
+  health: HealthStore,
+  n: number,
+  forTarget: string | undefined,
+  maxErrors: number,
+  { epsilon = 0.1, exploreSlots = 0, random = Math.random }: { epsilon?: number; exploreSlots?: number; random?: () => number } = {},
+): ParsedProxy[] {
   const alive = proxies.filter((p) => health.isAlive(p.raw, forTarget, maxErrors));
-  if (!alive.length) return [];
+  const shuffle = (items: ParsedProxy[]) => {
+    for (let i = items.length - 1; i > 0; i--) {
+      const j = Math.min(i, Math.floor(random() * (i + 1)));
+      [items[i], items[j]] = [items[j]!, items[i]!];
+    }
+  };
+  shuffle(alive);
+  const poolSize = Math.min(n, alive.length);
+  if (alive.length <= poolSize) return alive;
+
   const now = Date.now();
   alive.sort((a, b) => health.scoreProxy(a.raw, forTarget, now) - health.scoreProxy(b.raw, forTarget, now));
-  const poolSize = Math.min(n, alive.length);
-  const top = alive.slice(0, poolSize);
-  for (let i = top.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [top[i], top[j]] = [top[j]!, top[i]!];
+  const explore = poolSize >= 2 ? (exploreSlots > 0 ? Math.min(Math.floor(exploreSlots), poolSize - 1) : random() < epsilon ? 1 : 0) : 0;
+  const exploit = poolSize - explore;
+  for (let i = exploit; i < poolSize; i++) {
+    const j = Math.min(alive.length - 1, i + Math.floor(random() * (alive.length - i)));
+    [alive[i], alive[j]] = [alive[j]!, alive[i]!];
   }
-  return top;
+  const selected = alive.slice(0, poolSize);
+  shuffle(selected);
+  return selected;
 }
 export async function tryWithRetry(
   proxies: ParsedProxy[],
@@ -199,7 +217,10 @@ export async function healthCheckTick(proxies: ParsedProxy[], health: HealthStor
     logger.warn({ target, error: e instanceof Error ? e.message : String(e) }, 'skipping health check for invalid target');
     return;
   }
-  const toCheck = pickMany(proxies, health, config.healthCheckCount, target, config.maxErrors + 10);
+  const toCheck = pickMany(proxies, health, config.healthCheckCount, target, config.maxErrors + 10, {
+    epsilon: 0,
+    exploreSlots: config.healthCheckCount >= 2 ? Math.max(1, Math.floor(config.healthCheckCount / 4)) : 0,
+  });
   logger.debug({ target, checkCount: toCheck.length }, 'health check tick');
   const checkOne = async (p: ParsedProxy) => {
     const dialStart = Date.now();
