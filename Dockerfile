@@ -15,7 +15,7 @@ COPY package.json package-lock.json ./
 RUN npm ci
 
 # Build the app
-COPY tsconfig.json ./
+COPY tsconfig.json tsconfig.build.json ./
 COPY src/ src/
 COPY public/ public/
 COPY scripts/ scripts/
@@ -29,6 +29,7 @@ RUN npm prune --omit=dev
 
 # ── Stage 3: Runtime ────────────────────────────────────────
 FROM node:22-bookworm-slim
+WORKDIR /app
 
 # Add non-root user
 RUN groupadd -g 1001 rotator && \
@@ -45,6 +46,7 @@ COPY --from=builder   /app/package.json ./
 
 # Copy static dashboard assets (includes the assembled dashboard.html)
 COPY --from=builder /app/public public/
+COPY --from=builder /app/scripts/healthcheck.mjs scripts/healthcheck.mjs
 
 # Create writable data dir
 RUN mkdir -p /srv/data && chown -R rotator:rotator /srv
@@ -56,6 +58,6 @@ EXPOSE 8080
 VOLUME ["/srv/data"]
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD node -e "const t=process.env.WINNOW_TOKEN||process.env.DASHBOARD_TOKEN||process.env.API_TOKEN;require('http').get('http://localhost:'+(process.env.WINNOW_PORT||8080)+'/__stats',t?{headers:{Authorization:'Bearer '+t}}:{},r=>{let d='';r.on('data',c=>d+=c);r.on('end',()=>process.exit(r.statusCode===200&&d.includes('total')?0:1))}).on('error',()=>process.exit(1))"
+  CMD ["node", "/app/scripts/healthcheck.mjs"]
 
-CMD ["node", "dist/index.js"]
+CMD ["node", "/app/dist/index.js"]
