@@ -305,7 +305,7 @@ describe('ensureStarEntry', () => {
   });
 });
 
-function memHealth() {
+function memHealth(eventLog?: EventLog) {
   const db = new Database(':memory:');
   db.exec(
     `CREATE TABLE IF NOT EXISTS proxy_health (proxy TEXT NOT NULL, target TEXT NOT NULL DEFAULT '*', errors INTEGER NOT NULL DEFAULT 0, successes INTEGER NOT NULL DEFAULT 0, latency INTEGER NOT NULL DEFAULT 9999, banned_until INTEGER NOT NULL DEFAULT 0, last_ok INTEGER NOT NULL DEFAULT 0, fatal_errors INTEGER NOT NULL DEFAULT 0, frozen_until INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (proxy, target))`,
@@ -313,7 +313,7 @@ function memHealth() {
   db.exec(
     `CREATE TABLE IF NOT EXISTS validation_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, started INTEGER NOT NULL, finished INTEGER, total INTEGER NOT NULL DEFAULT 0, passed INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, exit_code INTEGER)`,
   );
-  return { db, health: new HealthStore(db, { pruneAfterMs: 60000, fatalBanMs: 300000 }) };
+  return { db, health: new HealthStore(db, { pruneAfterMs: 60000, fatalBanMs: 300000 }, eventLog) };
 }
 
 describe('applyFailure ban interaction', () => {
@@ -372,12 +372,8 @@ describe('recordFailure preclassification', () => {
 
 describe('per-target isolation', () => {
   it('isolates bans and freeze events from the aggregate and other targets', () => {
-    const db = new Database(':memory:');
-    db.exec(
-      `CREATE TABLE proxy_health (proxy TEXT NOT NULL, target TEXT NOT NULL DEFAULT '*', errors INTEGER NOT NULL DEFAULT 0, successes INTEGER NOT NULL DEFAULT 0, latency INTEGER NOT NULL DEFAULT 9999, banned_until INTEGER NOT NULL DEFAULT 0, last_ok INTEGER NOT NULL DEFAULT 0, fatal_errors INTEGER NOT NULL DEFAULT 0, frozen_until INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (proxy, target))`,
-    );
     const events = new EventLog();
-    const health = new HealthStore(db, { pruneAfterMs: 60000, fatalBanMs: 300000 }, events);
+    const { db, health } = memHealth(events);
     const proxy = 'http://p:8080';
     const now = Date.now();
     try {
