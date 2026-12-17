@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { HealthEntry } from '../../health/index.js';
+import { type HealthEntry, isEntryAlive } from '../../health/index.js';
 import { getProxyConnectionStats } from '../../proxy/server.js';
 import type { DashboardRouteContext } from '../types.js';
 
@@ -13,9 +13,7 @@ export function handleMetricsRoute(req: IncomingMessage, res: ServerResponse, pa
 
   const now = Date.now();
   const entries = [...ctx.health.entries()];
-  const alive = entries.filter(
-    ([_raw, h]: [string, HealthEntry]) => h.frozenUntil <= now && h.bannedUntil <= now && h.errors < ctx.config.current.maxErrors,
-  ).length;
+  const alive = entries.filter(([_raw, h]: [string, HealthEntry]) => isEntryAlive(h, ctx.config.current.maxErrors ?? 3, now)).length;
   const connections = getProxyConnectionStats(ctx.server) ?? { active: 0, limit: ctx.config.current.maxConnections, rejected: 0 };
   const requests = ctx.getRequestMetrics?.() ?? { requests: 0, successes: 0, failures: 0, bytes: 0, latencyMs: 0 };
   // Fixed series: upstream addresses and target names are private and unbounded.

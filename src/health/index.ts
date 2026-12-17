@@ -25,6 +25,10 @@ export function blankEntry(): HealthEntry {
   return { errors: 0, successes: 0, latency: 9999, bannedUntil: 0, lastOk: 0, fatalErrors: 0, frozenUntil: 0 };
 }
 
+export function isEntryAlive(entry: HealthEntry, maxErrors: number, now = Date.now()): boolean {
+  return entry.bannedUntil <= now && entry.frozenUntil <= now && entry.errors < maxErrors;
+}
+
 export class HealthStore extends EventEmitter {
   private db: Database.Database;
   private _data: Map<string, Map<string, HealthEntry>> = new Map();
@@ -156,38 +160,20 @@ export class HealthStore extends EventEmitter {
     }
     this._pendingUpdates.clear();
   }
-  /**
-   * Record a success. Updates the per-target entry (if target given) AND the
-   * `*` aggregate, mirroring the failure path's two-entry update. When target
-   * is undefined, only the `*` aggregate is touched.
-   */
-  // DESIGN NOTE: successes on ANY target clear the aggregate ban — intentional.
-  // A proxy that works for ANY target is better than one that works for none.
-
   recordSuccess(proxy: string, target: string | undefined, latency: number, now = Date.now()) {
     if (!this._data.has(proxy) && this._tombstones.has(proxy)) return; // stale event after delete()
     this._tombstones.delete(proxy);
-    const star = ensureStarEntry(this, proxy);
-    applySuccess(star, latency, now);
-    if (target && target !== '*') {
-      const te = this.getTarget(proxy, target);
-      if (te) {
-        applySuccess(te, latency, now);
-        this.dirtyTarget(proxy, target);
-      } else {
-        const ne = blankEntry();
-        applySuccess(ne, latency, now);
-        this.setTarget(proxy, target, ne);
-        this.dirtyTarget(proxy, target);
-      }
+    const key = target ?? '*';
+    let entry = this.getTarget(proxy, key);
+    if (!entry) {
+      entry = blankEntry();
+      if (key === '*') this.set(proxy, entry);
+      else this.setTarget(proxy, key, entry);
     }
-    this.dirty(proxy);
+    applySuccess(entry, latency, now);
+    this.dirtyTarget(proxy, key);
   }
 
-  /**
-   * Record a failure. When target is given, updates BOTH the per-target entry
-   * AND the `*` aggregate (matches the old explicit ensureStarEntry+applyFailure pattern).
-   */
   recordFailure(
     proxy: string,
     target: string | undefined,
@@ -198,28 +184,22 @@ export class HealthStore extends EventEmitter {
   ) {
     if (!this._data.has(proxy) && this._tombstones.has(proxy)) return; // stale event after delete()
     this._tombstones.delete(proxy);
-    const star = ensureStarEntry(this, proxy);
-    const wasBanned = star.bannedUntil > now;
-    const wasFrozen = star.frozenUntil > now;
-    const previousFrozenUntil = star.frozenUntil;
+    const key = target ?? '*';
+    let entry = this.getTarget(proxy, key);
+    if (!entry) {
+      entry = blankEntry();
+      if (key === '*') this.set(proxy, entry);
+      else this.setTarget(proxy, key, entry);
+    }
+    const wasBanned = entry.bannedUntil > now;
+    const wasFrozen = entry.frozenUntil > now;
+    const previousFrozenUntil = entry.frozenUntil;
     // Callers that already know the class (a TLS check the operator relaxed,
     // a SOCKS reply that describes the target) pass it instead of relying on
     // the message/code heuristics.
     const errorClass = opts.errorClass ?? classifyError(err);
-    applyFailure(star, err, config, now, errorClass);
-    if (target && target !== '*') {
-      const te = this.getTarget(proxy, target);
-      if (te) {
-        applyFailure(te, err, config, now, errorClass);
-        this.dirtyTarget(proxy, target);
-      } else {
-        const ne = blankEntry();
-        applyFailure(ne, err, config, now, errorClass);
-        this.setTarget(proxy, target, ne);
-        this.dirtyTarget(proxy, target);
-      }
-    }
-    this.dirty(proxy);
+    applyFailure(entry, err, config, now, errorClass);
+    this.dirtyTarget(proxy, key);
     // LOG: emit ban/freeze events only on state transitions
     const errMsg =
       err instanceof Error
@@ -227,37 +207,37 @@ export class HealthStore extends EventEmitter {
         : typeof err === 'object' && err !== null
           ? String((err as Record<string, unknown>).message ?? String(err))
           : String(err);
-    logger.warn({ proxy: publicProxyKey(proxy), target: target || '*', errorClass, error: redactProxyText(errMsg) }, 'failure recorded');
-    if (!wasBanned && star.bannedUntil > now) {
+    logger.warn({ proxy: publicProxyKey(proxy), target: key, errorClass, error: redactProxyText(errMsg) }, 'failure recorded');
+    if (!wasBanned && entry.bannedUntil > now) {
       EventLog.safePush(this._eventLog, {
         type: 'ban',
         proxy,
-        target: target || '*',
+        target: key,
         status: 'info',
         error: errMsg,
         errorClass,
-        detail: `errors=${star.errors}, fatalErrors=${star.fatalErrors}, bannedUntil=${new Date(star.bannedUntil).toISOString()}`,
+        detail: `errors=${entry.errors}, fatalErrors=${entry.fatalErrors}, bannedUntil=${new Date(entry.bannedUntil).toISOString()}`,
       });
     }
-    if (!wasFrozen && star.frozenUntil > now) {
+    if (!wasFrozen && entry.frozenUntil > now) {
       EventLog.safePush(this._eventLog, {
         type: 'freeze',
         proxy,
-        target: target || '*',
+        target: key,
         status: 'info',
         error: errMsg,
         errorClass: 'fatal',
-        detail: `fatalErrors=${star.fatalErrors}`,
+        detail: `fatalErrors=${entry.fatalErrors}`,
       });
-    } else if (wasFrozen && star.frozenUntil > previousFrozenUntil) {
+    } else if (wasFrozen && entry.frozenUntil > previousFrozenUntil) {
       EventLog.safePush(this._eventLog, {
         type: 'freeze_extended',
         proxy,
-        target: target || '*',
+        target: key,
         status: 'info',
         error: errMsg,
         errorClass: 'fatal',
-        detail: `fatalErrors=${star.fatalErrors}, frozenUntil=${new Date(star.frozenUntil).toISOString()}`,
+        detail: `fatalErrors=${entry.fatalErrors}, frozenUntil=${new Date(entry.frozenUntil).toISOString()}`,
       });
     }
   }
@@ -301,7 +281,7 @@ export class HealthStore extends EventEmitter {
   scoreProxy(proxy: string, target?: string, now = Date.now()): number {
     const byTarget = this._data.get(proxy);
     if (!byTarget) return Infinity;
-    if (target && byTarget.has(target)) {
+    if (target !== undefined && byTarget.has(target)) {
       return this._score(byTarget.get(target)!, now);
     }
     const star = byTarget.get('*');
@@ -309,23 +289,9 @@ export class HealthStore extends EventEmitter {
   }
 
   isAlive(proxy: string, target: string | undefined, maxErrors: number): boolean {
-    const now = Date.now();
     const byTarget = this._data.get(proxy);
-    if (!byTarget) return false;
-    const star = byTarget.get('*');
-    if (!star) return false;
-    if (now < star.bannedUntil) return false;
-    if (star.errors > maxErrors) return false;
-    if (now < star.frozenUntil) return false;
-    if (target) {
-      const te = byTarget.get(target);
-      if (te) {
-        if (now < te.bannedUntil) return false;
-        if (te.errors > maxErrors) return false;
-        if (now < te.frozenUntil) return false;
-      }
-    }
-    return true;
+    const entry = (target !== undefined ? byTarget?.get(target) : undefined) ?? byTarget?.get('*');
+    return entry !== undefined && isEntryAlive(entry, maxErrors);
   }
 
   allEntries(): [string, HealthEntry][] {

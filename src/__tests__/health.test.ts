@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import Database from 'better-sqlite3';
+import { EventLog } from '../events.js';
 import type { HealthEntry } from '../health/index.js';
 import { applyFailure, applySuccess, blankEntry, classifyError, ensureStarEntry, HealthStore, transientBanMs } from '../health/index.js';
 
@@ -361,11 +362,95 @@ describe('recordFailure preclassification', () => {
     // which classifyError would call fatal, freezing the proxy for a
     // target certificate problem the operator explicitly relaxed.
     health.recordFailure('http://p:8080', 'example.com:443', new Error('TLS unauthorized: self-signed certificate'), CONFIG, 1000, { errorClass: 'transient' });
-    const e = health.get('http://p:8080')!;
+    const e = health.getTarget('http://p:8080', 'example.com:443')!;
     assert.equal(e.fatalErrors, 0);
     assert.equal(e.errors, 1);
     assert.equal(e.frozenUntil, 0);
     health.stop();
+  });
+});
+
+describe('per-target isolation', () => {
+  it('isolates bans and freeze events from the aggregate and other targets', () => {
+    const db = new Database(':memory:');
+    db.exec(
+      `CREATE TABLE proxy_health (proxy TEXT NOT NULL, target TEXT NOT NULL DEFAULT '*', errors INTEGER NOT NULL DEFAULT 0, successes INTEGER NOT NULL DEFAULT 0, latency INTEGER NOT NULL DEFAULT 9999, banned_until INTEGER NOT NULL DEFAULT 0, last_ok INTEGER NOT NULL DEFAULT 0, fatal_errors INTEGER NOT NULL DEFAULT 0, frozen_until INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (proxy, target))`,
+    );
+    const events = new EventLog();
+    const health = new HealthStore(db, { pruneAfterMs: 60000, fatalBanMs: 300000 }, events);
+    const proxy = 'http://p:8080';
+    const now = Date.now();
+    try {
+      health.recordSuccess(proxy, 'other:443', 100, now);
+      for (let i = 0; i < 4; i++) health.recordFailure(proxy, 'bad:443', { code: 'ECONNREFUSED' }, CONFIG, now + i);
+      assert.equal(health.isAlive(proxy, 'bad:443', 3), false);
+      assert.equal(health.isAlive(proxy, 'other:443', 3), true);
+      assert.equal(health.isAlive(proxy, undefined, 3), true);
+      assert.deepEqual(health.get(proxy), blankEntry());
+      assert.deepEqual(
+        events.all.map((event) => [event.type, event.target]),
+        [
+          ['ban', 'bad:443'],
+          ['freeze', 'bad:443'],
+          ['freeze_extended', 'bad:443'],
+        ],
+      );
+      assert.match(events.all[0].detail!, /fatalErrors=1/);
+      assert.match(events.all[1].detail!, /fatalErrors=3/);
+    } finally {
+      health.stop();
+      db.close();
+    }
+  });
+
+  it('keeps an aggregate ban after a target success and selects the clean target', () => {
+    const { db, health } = memHealth();
+    const proxy = 'http://p:8080';
+    try {
+      health.recordFailure(proxy, undefined, { code: 'ETIMEDOUT' }, CONFIG);
+      const before = { ...health.get(proxy)! };
+      health.recordSuccess(proxy, 'good:443', 100);
+      assert.deepEqual(health.get(proxy), before);
+      assert.equal(health.isAlive(proxy, 'good:443', 3), true);
+      assert.equal(health.isAlive(proxy, undefined, 3), false);
+      assert.equal(health.isAlive(proxy, '*', 3), false);
+      assert.equal(health.isAlive(proxy, 'unknown:443', 3), false);
+    } finally {
+      health.stop();
+      db.close();
+    }
+  });
+
+  it('records undefined and star failures only in the aggregate', () => {
+    const { db, health } = memHealth();
+    const proxy = 'http://p:8080';
+    try {
+      health.recordSuccess(proxy, 'good:443', 100);
+      const before = { ...health.getTarget(proxy, 'good:443')! };
+      health.recordFailure(proxy, undefined, { code: 'ETIMEDOUT' }, CONFIG);
+      health.recordFailure(proxy, '*', { code: 'ETIMEDOUT' }, CONFIG);
+      assert.equal(health.get(proxy)?.errors, 2);
+      assert.equal(health.isAlive(proxy, undefined, 3), false);
+      assert.deepEqual(health.getTarget(proxy, 'good:443'), before);
+      assert.equal(health.getTarget(proxy, 'other:443'), undefined);
+      assert.equal(health.isAlive('http://missing:8080', undefined, 3), false);
+    } finally {
+      health.stop();
+      db.close();
+    }
+  });
+
+  it('treats maxErrors as the first dead value', () => {
+    const { db, health } = memHealth();
+    try {
+      health.set('http://alive:8080', entry({ errors: 2 }));
+      health.set('http://dead:8080', entry({ errors: 3 }));
+      assert.equal(health.isAlive('http://alive:8080', undefined, 3), true);
+      assert.equal(health.isAlive('http://dead:8080', undefined, 3), false);
+    } finally {
+      health.stop();
+      db.close();
+    }
   });
 });
 
@@ -419,7 +504,8 @@ describe('health:update', () => {
       health.on('health:update', (update) => updates.push(update));
       health.recordSuccess(raw, 'example.com:443', 100);
       await new Promise<void>((resolve) => process.nextTick(resolve));
-      assert.equal(health.get(raw)?.successes, 1);
+      assert.equal(health.get(raw)?.successes, 0);
+      assert.equal(health.getTarget(raw, 'example.com:443')?.successes, 1);
       assert.ok(updates.length > 0);
       assert.ok(updates.every((update) => update.proxy === 'proxy.example:3128'));
       assert.ok(updates.some((update) => update.target === 'example.com:443'));

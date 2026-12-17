@@ -5,7 +5,7 @@ import { it } from 'node:test';
 import { DEFAULTS } from '../config/index.js';
 import { registerDashboard, unsubscribeDashboard } from '../dashboard/index.js';
 import { initDb } from '../db/index.js';
-import { HealthStore } from '../health/index.js';
+import { blankEntry, HealthStore } from '../health/index.js';
 import { applyServerTimeouts, createProxyServer } from '../proxy/server.js';
 
 it('exposes upstream metrics and hot-reloads timeouts and the connection cap', { timeout: 5000 }, async () => {
@@ -51,9 +51,15 @@ it('exposes upstream metrics and hot-reloads timeouts and the connection cap', {
       });
     }
 
+    health.set('http://alive:8080', { ...blankEntry(), errors: cfgRef.current.maxErrors - 1 });
+    health.set('http://dead:8080', { ...blankEntry(), errors: cfgRef.current.maxErrors });
     const initial = await request('/__stats');
     assert.equal(initial.status, 200);
     assert.deepEqual(initial.json.requestMetrics, stats);
+    assert.equal(initial.json.total, 2);
+    assert.equal(initial.json.alive, 1);
+    assert.equal(health.isAlive('http://alive:8080', undefined, cfgRef.current.maxErrors), true);
+    assert.equal(health.isAlive('http://dead:8080', undefined, cfgRef.current.maxErrors), false);
     const updated = await request('/api/config', 'POST', JSON.stringify({ timeout: 45000, maxConnections: 2 }));
     assert.equal(updated.status, 200);
     assert.equal(updated.json.maxConnections, 2);
