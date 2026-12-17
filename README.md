@@ -40,8 +40,8 @@ The name is also a deliberate counterweight to tools that call themselves "rotat
 ## Features
 
 - **Single rotating endpoint ("proxy of proxies")** — expose one HTTP proxy address; Winnow dials upstream proxies behind it and retries across the pool automatically.
-- **Score-based proxy selection, not naive round-robin** — every request and every health check picks the *N* healthiest proxies (by score) and shuffles among them. Hot proxies get more traffic; dying ones get less.
-- **Periodic pool health checks** — a background tick dials a random target through the top proxies and records success/failure, latency, and TLS validity. Keeps scores fresh even when traffic is idle.
+- **Score-based proxy selection, not naive round-robin** — requests mostly select the *N* healthiest proxies, with occasional exploration; equal scores are randomized.
+- **Periodic pool health checks** — a background tick dials a random target through a mix of top-ranked and exploratory proxies and records success/failure, latency, and TLS validity.
 - **Fatal vs transient failure classification** — connection refused, DNS failure, TLS/cert errors, SOCKS protocol errors → *fatal*; timeouts, upstream 5xx, early close, resets → *transient. Each class has its own ban formula.*
 - **Exponential ban backoff** — transient failures ban with `banBaseMs × banMultiplier^(errors-1)`, capped at `banMaxMs`. Operators tune every duration in `config.json` without touching code.
 - **Fatal freeze** — after `maxFatalErrors` fatal events, the proxy is frozen for `fatalBanMs × 3` and excluded from rotation until thawed. Survives restarts via SQLite.
@@ -98,9 +98,9 @@ If every candidate fails, the client receives the last upstream error.
 `pickMany` (in `src/proxy/rotator.ts`) does **not** rotate by position. It:
 
 1. Filters to proxies that are currently **alive** (not frozen, not banned, `errors < maxErrors`) for the target if the target is tracked, otherwise by the `*` aggregate.
-2. **Sorts by ascending `scoreProxy`** — lower is better. Frozen or banned proxies return `Infinity` and drift to the bottom.
-3. Takes the top `N` (defaults to `retries` for live requests, 10 for health checks).
-4. Performs a **Fisher–Yates shuffle** within that top slice — so the best proxies share traffic but no single proxy is hammered deterministically.
+2. Shuffles the alive proxies and **sorts by ascending `scoreProxy`** — lower is better, and equal scores are resolved randomly rather than by file order.
+3. Selects up to `N` candidates (`retries` for live requests, `healthCheckCount` for health checks). When more than `N` are alive and `N >= 2`, live selection has a 10% chance of reserving one slot for a uniformly random proxy outside the top `N - 1`. Health checks instead reserve `max(1, floor(healthCheckCount / 4))` slots, capped at `N - 1`, for random proxies outside the remaining top slice.
+4. Shuffles the selected candidates. If all alive proxies fit, all are returned shuffled; a single-candidate pool never explores.
 
 For tracked targets, health and scores are per-target when an entry exists; otherwise selection falls back to `*`. The `*` aggregate represents untracked targets and is displayed on the dashboard. Per-target failures do not penalize it, and per-target successes do not clear its bans or errors; recovery of `*` comes from untracked traffic or validation. This keeps a proxy that works for `httpbin.org:80` but fails TLS to `opencode.ai:443` from being globally penalized. The accepted cost is that a dead proxy may be tried once for each tracked target before it is banned for that target.
 
@@ -116,10 +116,10 @@ otherwise                → latency + errors × 2000 + fatalErrors × 10000 −
 
 - `latency` is an EMA: `latency = latency × 0.7 + sample × 0.3` (and adopts the first sample outright).
 - `errors` (transient count) decays by one on each success — a recovery earns trust back.
-- `fatalErrors` is persisted; each success reduces it by 1, as does the boot-time thaw for frozen rows.
+- `fatalErrors` is persisted; each success reduces it by 1, as does the boot-time thaw for frozen rows. There is no time-based score decay.
 - `successes` is a long-run trust signal — many successes make a proxy resilient to one bad sample.
 
-The net behavior: a fast, reliable proxy scores low and stays at the top of the rotation; a slow or error-prone proxy scores high and gets pushed down; a frozen or banned proxy is unreachable from the picker entirely until it thaws.
+The net behavior: a fast, reliable proxy scores low and stays near the top; a slow or error-prone proxy scores high and gets fewer opportunities. A frozen or banned proxy is excluded until expiry; once alive again, exploration can give it a half-open chance to prove itself even with a poor score. Success reduces its errors and fatal errors; eligibility still requires errors below the applicable limit.
 
 ### Failure classification — fatal vs transient
 
@@ -144,11 +144,11 @@ Comments (lines starting with `#`) and blank lines are preserved across the rewr
 
 | Action | How |
 |---|---|
-| **Admit** | Append a line to `proxies.txt`. The file watcher picks it up; the proxy starts with a blank health entry (`latency=9999`). It will be tried on the next request or health-check tick. |
+| **Admit** | Append a line to `proxies.txt`. The file watcher picks it up; the proxy starts with a blank health entry (`latency=9999`) and can be selected by score or exploration. |
 | **Validate** | Run `npm run validator` (CLI) or `POST /api/validate` (dashboard). Each proxy passes through TCP → HTTP → optional TLS → optional streaming stages. Successful proxies record a success; failed proxies record a failure against `*`. With `validationPrune: true`, the proxy file is rewritten to keep only validated entries (atomic temp+rename; nothing is lost if zero survive — the original is kept). |
 | **Remove** | `DELETE /api/proxy?key=<sanitized-url>` rewrites the proxy file without the line, deletes its health row, and broadcasts `proxy:removed` over SSE. Manual `proxies.txt` edits work too via the file watcher. |
 | **Freeze / ban** | Automatic. Repeated fatal errors freeze the proxy for `fatalBanMs × 3`. Transient errors ban it on an exponential curve. Frozen/banned proxies are invisible to the picker and shown distinctly in the dashboard. |
-| **Thaw** | On boot, frozen rows are demoted to a finite ban and `fatalErrors` decreases by 1. During a run, a frozen proxy stays frozen — there is no mid-run unban, by design: a structurally dead proxy should not be retried until the operator restarts or prunes. |
+| **Thaw** | A freeze or ban expires during a run, after which an eligible proxy can be selected again, including through exploration. On boot, frozen rows are demoted to a finite ban and `fatalErrors` decreases by 1. |
 
 ### TLS verification (anti-MITM)
 
@@ -164,7 +164,7 @@ There are two layers of TLS checking:
 `src/index.ts` runs `healthCheckTick` on a configurable interval (`healthCheckInterval`, default 15 s). Each tick:
 
 1. Picks a **random target** from `config.targets` (round-robins through the target list probabilistically — every target gets sampled over time).
-2. Calls `pickMany(proxies, health, healthCheckCount, target, maxErrors + 10)` — the **top `healthCheckCount` proxies for that target by score**, shuffled.
+2. Selects up to `healthCheckCount` alive proxies for that target, allowing `maxErrors + 10`. When the pool is larger and the count is at least 2, it reserves `max(1, floor(healthCheckCount / 4))` slots for exploration (2 of the default 10), capped at one fewer than the count; the rest come from the top scores.
 3. Dials each one — either concurrently (`healthCheckParallel: true`, default) or serially to avoid burst TCP connections (`healthCheckParallel: false`). For TLS targets (port 443), performs the TLS handshake and rejects on cert failure.
 4. Records `recordSuccess` (with measured latency) or `recordFailure`.
 
@@ -232,7 +232,7 @@ Loaded from `config.json` (path overridden by `WINNOW_CONFIG` env or `--config` 
 | `port` | `8080` | HTTP proxy listen port |
 | `proxyFile` | `proxies.txt` | Path to proxy list (one per line; supports `http://`, `socks5://`, bare `host:port`; comments with `#`) |
 | `targets` | `["httpbin.org:80", "opencode.ai:443"]` | Target hosts for periodic health checks and per-target scoring (`host:port`) |
-| `retries` | `5` | Proxies tried per request (top-N by score) |
+| `retries` | `5` | Candidates per request (mostly top-ranked, with occasional exploration) |
 | `maxErrors` | `3` | Transient errors before a proxy is excluded from rotation |
 | `timeout` | `3500` | Upstream connection timeout (ms) |
 | `healthCheckInterval` | `15000` | Interval between health check ticks (ms). Set to `false` to disable periodic checks entirely. |
