@@ -41,6 +41,71 @@ describe('EventLog', () => {
     assert.ok(!JSON.stringify(event).includes('secret'));
   });
 
+  it('normalizes invalid capacities, floors fractions, and caps large capacities', () => {
+    for (const capacity of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const log = new EventLog(capacity);
+      for (let i = 0; i < 2001; i++) {
+        log.push({ type: 'connect', proxy: `p${i}`, target: 't', status: 'attempt' });
+      }
+      assert.equal(log.recent().length, 2000);
+      assert.equal(log.recent()[0]?.proxy, 'p2000');
+    }
+    const fractional = new EventLog(1.9);
+    fractional.push({ type: 'connect', proxy: 'first', target: 't', status: 'attempt' });
+    fractional.push({ type: 'connect', proxy: 'second', target: 't', status: 'attempt' });
+    assert.deepEqual(
+      fractional.all.map((event) => event.proxy),
+      ['second'],
+    );
+    const capped = new EventLog(100001);
+    for (let i = 0; i < 100001; i++) {
+      capped.push({ type: 'connect', proxy: 'p', target: 't', status: 'attempt' });
+    }
+    assert.equal(capped.all.length, 100000);
+  });
+
+  it('redacts target and error code and isolates returned and delivered events', async () => {
+    const log = new EventLog();
+    let observed = '';
+    log.subscribe((event) => {
+      event.target = 'modified by listener';
+    });
+    log.subscribe((event) => {
+      observed = event.target;
+    });
+    const event = log.push({
+      type: 'http',
+      proxy: 'p',
+      target: 'http://alice:secret@proxy.example:3128',
+      errorCode: 'alice:secret@proxy.example:3128',
+      status: 'failure',
+    });
+    assert.equal(event.target, 'proxy.example:3128');
+    assert.equal(event.errorCode, 'proxy.example:3128');
+    event.target = 'modified by caller';
+    log.recent()[0]!.target = 'modified by reader';
+    log.all[0]!.target = 'modified by all reader';
+    const { promise, resolve } = Promise.withResolvers<void>();
+    queueMicrotask(resolve);
+    await promise;
+    assert.equal(observed, 'proxy.example:3128');
+    assert.equal(log.recent()[0]?.target, 'proxy.example:3128');
+  });
+
+  it('does not deliver an enqueued event after unsubscribe', async () => {
+    const log = new EventLog();
+    let received = false;
+    const unsubscribe = log.subscribe(() => {
+      received = true;
+    });
+    log.push({ type: 'connect', proxy: 'p', target: 't', status: 'attempt' });
+    unsubscribe();
+    const { promise, resolve } = Promise.withResolvers<void>();
+    queueMicrotask(resolve);
+    await promise;
+    assert.equal(received, false);
+  });
+
   it('push increments id', () => {
     const log = new EventLog(100);
     assert.equal(log.push({ type: 'connect', proxy: 'p1', target: 't1', status: 'attempt' }).id, 1);
