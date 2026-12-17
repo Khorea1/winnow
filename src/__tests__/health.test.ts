@@ -395,8 +395,8 @@ describe('per-target isolation', () => {
           ['freeze_extended', 'bad:443'],
         ],
       );
-      assert.match(events.all[0].detail!, /fatalErrors=1/);
-      assert.match(events.all[1].detail!, /fatalErrors=3/);
+      assert.match(events.all[0]?.detail ?? '', /fatalErrors=1/);
+      assert.match(events.all[1]?.detail ?? '', /fatalErrors=3/);
     } finally {
       health.stop();
       db.close();
