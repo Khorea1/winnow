@@ -163,7 +163,7 @@ export class HealthStore extends EventEmitter {
   recordSuccess(proxy: string, target: string | undefined, latency: number, now = Date.now()) {
     if (!this._data.has(proxy) && this._tombstones.has(proxy)) return; // stale event after delete()
     this._tombstones.delete(proxy);
-    const key = target ?? '*';
+    const key = target || '*';
     let entry = this.getTarget(proxy, key);
     if (!entry) {
       entry = blankEntry();
@@ -184,7 +184,7 @@ export class HealthStore extends EventEmitter {
   ) {
     if (!this._data.has(proxy) && this._tombstones.has(proxy)) return; // stale event after delete()
     this._tombstones.delete(proxy);
-    const key = target ?? '*';
+    const key = target || '*';
     let entry = this.getTarget(proxy, key);
     if (!entry) {
       entry = blankEntry();
@@ -281,7 +281,7 @@ export class HealthStore extends EventEmitter {
   scoreProxy(proxy: string, target?: string, now = Date.now()): number {
     const byTarget = this._data.get(proxy);
     if (!byTarget) return Infinity;
-    if (target !== undefined && byTarget.has(target)) {
+    if (target && byTarget.has(target)) {
       return this._score(byTarget.get(target)!, now);
     }
     const star = byTarget.get('*');
@@ -290,7 +290,7 @@ export class HealthStore extends EventEmitter {
 
   isAlive(proxy: string, target: string | undefined, maxErrors: number): boolean {
     const byTarget = this._data.get(proxy);
-    const entry = (target !== undefined ? byTarget?.get(target) : undefined) ?? byTarget?.get('*');
+    const entry = (target ? byTarget?.get(target) : undefined) ?? byTarget?.get('*');
     return entry !== undefined && isEntryAlive(entry, maxErrors);
   }
 

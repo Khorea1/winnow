@@ -434,6 +434,9 @@ describe('per-target isolation', () => {
       assert.deepEqual(health.getTarget(proxy, 'good:443'), before);
       assert.equal(health.getTarget(proxy, 'other:443'), undefined);
       assert.equal(health.isAlive('http://missing:8080', undefined, 3), false);
+      health.recordFailure(proxy, '', { code: 'ETIMEDOUT' }, CONFIG);
+      assert.equal(health.get(proxy)?.errors, 3);
+      assert.equal(health.getTarget(proxy, ''), undefined);
     } finally {
       health.stop();
       db.close();
