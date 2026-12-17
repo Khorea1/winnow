@@ -1,5 +1,5 @@
 import type { ServerResponse } from 'node:http';
-import { type HealthEntry, HealthStore } from '../../health/index.js';
+import { type HealthEntry, HealthStore, isEntryAlive } from '../../health/index.js';
 import { publicProxyKey } from '../../proxy/redact.js';
 import { getProxyConnectionStats } from '../../proxy/server.js';
 import { respondJson } from '../http.js';
@@ -23,10 +23,7 @@ export function handleStatsRoute(res: ServerResponse, pathname: string, ctx: Das
     })
     .sort((a, b) => a.score - b.score)
     .slice(0, 50);
-  const alive = allEntries.filter(([_raw, h]: [string, HealthEntry]) => {
-    if (h.frozenUntil > now || now < h.bannedUntil || h.errors >= maxErrors) return false;
-    return true;
-  }).length;
+  const alive = allEntries.filter(([_raw, h]: [string, HealthEntry]) => isEntryAlive(h, maxErrors, now)).length;
   respondJson(res, {
     total: allEntries.length,
     alive,

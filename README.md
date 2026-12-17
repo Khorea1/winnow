@@ -102,7 +102,7 @@ If every candidate fails, the client receives the last upstream error.
 3. Takes the top `N` (defaults to `retries` for live requests, 10 for health checks).
 4. Performs a **Fisher–Yates shuffle** within that top slice — so the best proxies share traffic but no single proxy is hammered deterministically.
 
-For tracked targets, scores are per-target; for ad-hoc targets, the `*` aggregate is used. This keeps a proxy that works for `httpbin.org:80` but fails TLS to `opencode.ai:443` from being globally penalized.
+For tracked targets, health and scores are per-target when an entry exists; otherwise selection falls back to `*`. The `*` aggregate represents untracked targets and is displayed on the dashboard. Per-target failures do not penalize it, and per-target successes do not clear its bans or errors; recovery of `*` comes from untracked traffic or validation. This keeps a proxy that works for `httpbin.org:80` but fails TLS to `opencode.ai:443` from being globally penalized. The accepted cost is that a dead proxy may be tried once for each tracked target before it is banned for that target.
 
 ### Score formula
 

@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { EventLog, type ProxyEvent } from '../events.js';
-import type { HealthEntry } from '../health/index.js';
+import { type HealthEntry, isEntryAlive } from '../health/index.js';
 import { redactProxy } from '../proxy/redact.js';
 import type { DashboardRegistrationContext } from './types.js';
 
@@ -98,10 +98,7 @@ export function subscribeDashboardSse(ctx: DashboardRegistrationContext, sseClie
     if (sseClients.size === 0) return;
     try {
       const now = Date.now();
-      const aliveCount = [...health.entries()].filter(([_raw, h]: [string, HealthEntry]) => {
-        if (h.frozenUntil > now || now < h.bannedUntil || h.errors >= (cfgRef.current.maxErrors ?? 3)) return false;
-        return true;
-      }).length;
+      const aliveCount = [...health.entries()].filter(([_raw, h]: [string, HealthEntry]) => isEntryAlive(h, cfgRef.current.maxErrors ?? 3, now)).length;
       EventLog.safePush(eventLog, {
         type: 'pool',
         proxy: '',
