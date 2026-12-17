@@ -1,5 +1,5 @@
 import net from 'node:net';
-import { isBlockedTarget, resolveTargetAddress } from './ssrf.js';
+import { isBlockedTarget, resolveTargetAddress, resolveUpstreamAddress } from './ssrf.js';
 
 export interface ParsedProxy {
   raw: string;
@@ -95,7 +95,13 @@ export function unwrapProxyHost(host: string): string {
 
 // CONNECT handshake uses `timeout` ms (typically 3500). After success the
 // caller's data timeout applies — no separate phase needed.
-export function httpConnect(upstream: ParsedProxy, tHost: string, tPort: number, timeout: number): Promise<{ sock: net.Socket; head: Buffer }> {
+export function httpConnect(
+  upstream: ParsedProxy,
+  tHost: string,
+  tPort: number,
+  timeout: number,
+  proxyHost: string,
+): Promise<{ sock: net.Socket; head: Buffer }> {
   return new Promise((resolve, reject) => {
     const u = upstream.url;
     const portNum = parseInt(u.port, 10);
@@ -107,7 +113,6 @@ export function httpConnect(upstream: ParsedProxy, tHost: string, tPort: number,
       const token = Buffer.from(`${user}:${u.password}`).toString('base64');
       auth = `Proxy-Authorization: Basic ${token}\r\n`;
     }
-    const proxyHost = unwrapProxyHost(u.hostname);
     const sock = net.connect(pp, proxyHost);
     let done = false;
     let buf = Buffer.alloc(0);
@@ -246,12 +251,17 @@ function socks5AddrBuffer(tHost: string, tPort: number): Buffer {
 
 // CONNECT handshake uses `timeout` ms (typically 3500). After success the
 // caller's data timeout applies — no separate phase needed.
-export function socks5Connect(upstream: ParsedProxy, tHost: string, tPort: number, timeout: number): Promise<{ sock: net.Socket; head: Buffer }> {
+export function socks5Connect(
+  upstream: ParsedProxy,
+  tHost: string,
+  tPort: number,
+  timeout: number,
+  proxyHost: string,
+): Promise<{ sock: net.Socket; head: Buffer }> {
   return new Promise((resolve, reject) => {
     const u = upstream.url;
     const portNum = parseInt(u.port, 10);
     const pp = !Number.isNaN(portNum) && portNum > 0 ? portNum : 1080;
-    const proxyHost = unwrapProxyHost(u.hostname);
     const sock = net.connect(pp, proxyHost);
     let done = false;
     const to = setTimeout(() => {
@@ -409,12 +419,12 @@ export function isForwardedDial(upstream: ParsedProxy, mode: DialMode): boolean 
 // without a CONNECT handshake. The caller sends an absolute-URI request line
 // (`GET http://host/path`). Used for plain-http targets — some public HTTP
 // proxies refuse CONNECT on port 80.
-export function httpForwardProxy(upstream: ParsedProxy, timeout: number): Promise<{ sock: net.Socket; head: Buffer }> {
+export function httpForwardProxy(upstream: ParsedProxy, timeout: number, proxyHost: string): Promise<{ sock: net.Socket; head: Buffer }> {
   return new Promise((resolve, reject) => {
     const u = upstream.url;
     const portNum = parseInt(u.port, 10);
     const pp = !Number.isNaN(portNum) && portNum > 0 ? portNum : 8080;
-    const sock = net.connect(pp, unwrapProxyHost(u.hostname));
+    const sock = net.connect(pp, proxyHost);
     let done = false;
     const to = setTimeout(() => {
       if (!done) {
@@ -448,8 +458,9 @@ export async function dial(upstream: ParsedProxy, h: string, p: number, timeout:
     throw new Error(`target blocked by SSRF rules: ${h}`);
   }
   const address = pinnedAddress ?? (await resolveTargetAddress(h));
-  if (upstream.proto === 'socks5' || upstream.proto === 'socks') return socks5Connect(upstream, address, p, timeout);
+  const proxyHost = await resolveUpstreamAddress(upstream.url.hostname);
+  if (upstream.proto === 'socks5' || upstream.proto === 'socks') return socks5Connect(upstream, address, p, timeout, proxyHost);
   if (upstream.proto === 'socks4' || upstream.proto === 'socks4a') throw new Error('SOCKS4 not supported');
-  if (isForwardedDial(upstream, mode)) return httpForwardProxy(upstream, timeout);
-  return httpConnect(upstream, address, p, timeout);
+  if (isForwardedDial(upstream, mode)) return httpForwardProxy(upstream, timeout, proxyHost);
+  return httpConnect(upstream, address, p, timeout, proxyHost);
 }

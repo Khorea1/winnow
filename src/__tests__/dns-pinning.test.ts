@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import dns from 'node:dns';
 import net from 'node:net';
-import { describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import { DEFAULTS } from '../config/index.js';
 import type { HealthStore } from '../health/index.js';
 import { dial, type ParsedProxy } from '../proxy/dial.js';
@@ -21,6 +21,15 @@ async function serve(handler: (sock: net.Socket) => void): Promise<{ server: net
 const close = (server: net.Server) => new Promise<void>((resolve) => server.close(() => resolve()));
 
 describe('IP pinning across upstream protocols', () => {
+  let previous: string | undefined;
+  before(() => {
+    previous = process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS;
+    process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS = '1';
+  });
+  after(() => {
+    if (previous === undefined) delete process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS;
+    else process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS = previous;
+  });
   it('sends a resolved numeric address in HTTP CONNECT, without re-resolving at the upstream', async (t) => {
     let seen = '';
     const { server, proxy } = await serve((sock) => {

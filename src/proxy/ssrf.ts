@@ -103,6 +103,19 @@ export function isBlockedTarget(host: string): boolean {
   return false;
 }
 
+export async function resolveUpstreamAddress(host: string): Promise<string> {
+  const cleanHost = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  if (/^(1|true|yes)$/i.test(process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS ?? '')) return cleanHost;
+  try {
+    return await resolveTargetAddress(cleanHost);
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('blocked by SSRF')) {
+      throw new Error(`upstream blocked by SSRF rules: ${host}; set WINNOW_ALLOW_PRIVATE_UPSTREAMS=1 to allow private upstreams`, { cause: error });
+    }
+    throw error;
+  }
+}
+
 /** Resolve and approve a target before selecting an upstream. Never hand the
  * original hostname to an upstream for another DNS lookup. */
 export async function resolveTargetAddress(host: string): Promise<string> {

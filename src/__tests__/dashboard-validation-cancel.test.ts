@@ -29,7 +29,13 @@ after(async () => {
   for (const directory of directories) fs.rmSync(directory, { recursive: true, force: true });
 });
 
-it('cancelled validation leaves existing proxy health unchanged', async () => {
+it('cancelled validation leaves existing proxy health unchanged', async (t) => {
+  const previous = process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS;
+  process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS = '1';
+  t.after(() => {
+    if (previous === undefined) delete process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS;
+    else process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS = previous;
+  });
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'winnow-validation-cancel-'));
   directories.push(directory);
   const previousDataDir = process.env.WINNOW_DATA_DIR;

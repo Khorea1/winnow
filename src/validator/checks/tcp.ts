@@ -1,9 +1,13 @@
 import net from 'node:net';
 import { parseLine, unwrapProxyHost } from '../../proxy/dial.js';
+import { resolveUpstreamAddress } from '../../proxy/ssrf.js';
 
 export async function tcpCheck(host: string, port: number, timeoutMs: number, abortSignal?: AbortSignal): Promise<void> {
+  if (abortSignal?.aborted) throw new Error('aborted');
+  const address = await resolveUpstreamAddress(host);
+  if (abortSignal?.aborted) throw new Error('aborted');
   return new Promise((resolve, reject) => {
-    const sock = net.connect(port, unwrapProxyHost(host));
+    const sock = net.connect(port, address);
     let done = false;
     const onAbort = () => {
       if (done) return;
