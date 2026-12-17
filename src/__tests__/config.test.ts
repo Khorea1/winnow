@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { after, before, describe, it } from 'node:test';
+import { after, before, describe, it, mock } from 'node:test';
 import { DEFAULTS, loadConfig, type RotatorConfig, updateConfig } from '../config/index.js';
 
 describe('DEFAULTS', () => {
@@ -245,6 +245,105 @@ describe('updateConfig', () => {
     if (origWinnowConfig) process.env.WINNOW_CONFIG = origWinnowConfig;
     else delete process.env.WINNOW_CONFIG;
     fs.rmSync(configDir, { recursive: true, force: true });
+  });
+
+  it('preserves invalid config bytes and signals an error', () => {
+    const configPath = process.env.WINNOW_CONFIG!;
+    const bytes = Buffer.from('{"retries": 2,\n invalid \xff', 'latin1');
+    fs.writeFileSync(configPath, bytes);
+    assert.throws(() => updateConfig({ retries: 3 }));
+    assert.deepEqual(fs.readFileSync(configPath), bytes);
+    fs.unlinkSync(configPath);
+  });
+
+  it('signals rename failure and preserves the existing config', () => {
+    const configPath = process.env.WINNOW_CONFIG!;
+    fs.writeFileSync(configPath, '{"retries":2}');
+    const rename = mock.method(fs, 'renameSync', () => {
+      throw Object.assign(new Error('write denied'), { code: 'EACCES' });
+    });
+    try {
+      assert.throws(() => updateConfig({ retries: 3 }), /write denied/);
+      assert.equal(fs.readFileSync(configPath, 'utf8'), '{"retries":2}');
+      assert.deepEqual(fs.readdirSync(configDir), ['config.json']);
+    } finally {
+      rename.mock.restore();
+      fs.unlinkSync(configPath);
+    }
+  });
+
+  it('signals temporary file sync failures without changing the config', () => {
+    const configPath = process.env.WINNOW_CONFIG!;
+    fs.writeFileSync(configPath, '{"retries":2}');
+    const sync = mock.method(fs, 'fsyncSync', () => {
+      throw Object.assign(new Error('sync failed'), { code: 'EIO' });
+    });
+    try {
+      assert.throws(() => updateConfig({ retries: 3 }), /sync failed/);
+      assert.equal(fs.readFileSync(configPath, 'utf8'), '{"retries":2}');
+      assert.deepEqual(fs.readdirSync(configDir), ['config.json']);
+    } finally {
+      sync.mock.restore();
+      fs.unlinkSync(configPath);
+    }
+  });
+
+  it('tolerates unsupported directory sync but propagates actual sync errors', () => {
+    const configPath = process.env.WINNOW_CONFIG!;
+    const originalSync = fs.fsyncSync;
+    let directoryError = 'EINVAL';
+    const sync = mock.method(fs, 'fsyncSync', (fd) => {
+      if (fs.fstatSync(fd).isDirectory()) throw Object.assign(new Error('directory sync failed'), { code: directoryError });
+      originalSync(fd);
+    });
+    try {
+      assert.equal(updateConfig({ retries: 2 }).retries, 2);
+      directoryError = 'EIO';
+      assert.throws(() => updateConfig({ retries: 3 }), /directory sync failed/);
+    } finally {
+      sync.mock.restore();
+      fs.unlinkSync(configPath);
+    }
+  });
+
+  it('creates a private config and preserves its existing mode', () => {
+    const configPath = process.env.WINNOW_CONFIG!;
+    updateConfig({ retries: 2 });
+    assert.equal(fs.statSync(configPath).mode & 0o777, 0o600);
+    fs.chmodSync(configPath, 0o640);
+    updateConfig({ retries: 3 });
+    assert.equal(fs.statSync(configPath).mode & 0o777, 0o640);
+    fs.chmodSync(configPath, 0o600);
+    updateConfig({ retries: 4 });
+    assert.equal(fs.statSync(configPath).mode & 0o777, 0o600);
+    fs.unlinkSync(configPath);
+  });
+
+  it('updates the target without replacing a config symlink', () => {
+    const configPath = process.env.WINNOW_CONFIG!;
+    const target = path.join(configDir, 'target.json');
+    fs.writeFileSync(target, '{"retries":2}', { mode: 0o600 });
+    fs.symlinkSync('target.json', configPath);
+    try {
+      updateConfig({ retries: 3 });
+      assert.equal(fs.lstatSync(configPath).isSymbolicLink(), true);
+      assert.equal(JSON.parse(fs.readFileSync(target, 'utf8')).retries, 3);
+      assert.equal(fs.statSync(target).mode & 0o777, 0o600);
+    } finally {
+      fs.unlinkSync(configPath);
+      fs.unlinkSync(target);
+    }
+  });
+
+  it('does not replace a dangling config symlink', () => {
+    const configPath = process.env.WINNOW_CONFIG!;
+    fs.symlinkSync('missing.json', configPath);
+    try {
+      assert.throws(() => updateConfig({ retries: 3 }));
+      assert.equal(fs.lstatSync(configPath).isSymbolicLink(), true);
+    } finally {
+      fs.unlinkSync(configPath);
+    }
   });
 
   it('updates allowed keys', () => {

@@ -316,16 +316,18 @@ export function loadConfig(): RotatorConfig {
 }
 
 export function updateConfig(patch: Partial<RotatorConfig>, currentRuntime?: Partial<RotatorConfig>): RotatorConfig {
-  const configPath = getConfigPath();
+  let configPath = getConfigPath();
+  let mode = 0o600;
   let current: Record<string, unknown> = {};
   try {
-    if (fs.existsSync(configPath)) {
-      const raw = fs.readFileSync(configPath, 'utf8');
-      const parsed: unknown = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) current = { ...(parsed as Record<string, unknown>) };
-    }
-  } catch {
-    logger.warn({}, 'config file corrupted, keeping in-memory config');
+    const stat = fs.lstatSync(configPath);
+    if (stat.isSymbolicLink()) configPath = fs.realpathSync(configPath);
+    mode = fs.statSync(configPath).mode & 0o7777;
+    const parsed: unknown = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) current = { ...(parsed as Record<string, unknown>) };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    if (fs.existsSync(configPath) || fs.lstatSync(configPath, { throwIfNoEntry: false })?.isSymbolicLink()) throw error;
   }
   // Apply runtime values (CLI overrides) as base before patch
   if (currentRuntime) {
@@ -340,15 +342,33 @@ export function updateConfig(patch: Partial<RotatorConfig>, currentRuntime?: Par
     if ((patch as Record<string, unknown>)[k] !== undefined) current[k] = (patch as Record<string, unknown>)[k];
   }
   const sanitized = sanitize(current);
-  const dir = path.dirname(path.resolve(configPath));
+  const dir = path.dirname(configPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpFile = path.join(dir, `.${path.basename(configPath)}.tmp-${crypto.randomBytes(8).toString('hex')}`);
+  let created = false;
   try {
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    const tmpFile = path.join(dir, `.${path.basename(configPath)}.tmp-${crypto.randomBytes(8).toString('hex')}`);
-    fs.writeFileSync(tmpFile, `${JSON.stringify(sanitized, null, 2)}\n`, 'utf8');
+    const fd = fs.openSync(tmpFile, 'wx', mode);
+    created = true;
+    try {
+      fs.fchmodSync(fd, mode);
+      fs.writeFileSync(fd, `${JSON.stringify(sanitized, null, 2)}\n`, 'utf8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
     fs.renameSync(tmpFile, configPath);
-  } catch (e) {
-    logger.warn({ err: e instanceof Error ? e.message : String(e) }, 'failed to write config');
-    return sanitize(currentRuntime || current);
+    created = false;
+    let dirFd: number | undefined;
+    try {
+      dirFd = fs.openSync(dir, 'r');
+      fs.fsyncSync(dirFd);
+    } catch (error) {
+      if (!['EINVAL', 'ENOTSUP', 'ENOSYS', 'EISDIR'].includes((error as NodeJS.ErrnoException).code || '')) throw error;
+    } finally {
+      if (dirFd !== undefined) fs.closeSync(dirFd);
+    }
+  } finally {
+    if (created) fs.rmSync(tmpFile, { force: true });
   }
   return sanitized;
 }
