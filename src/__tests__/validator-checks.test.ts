@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import net from 'node:net';
 import { after, before, describe, it } from 'node:test';
-import { httpCheck } from '../validator/checks/http.js';
+import { gzipSync } from 'node:zlib';
+import { httpCheck, parseHttpResponse } from '../validator/checks/http.js';
 import { streamingCheck } from '../validator/checks/streaming.js';
 
 // Fake CONNECT proxy piping to a local raw target server. The target host in
@@ -136,6 +137,97 @@ describe('streamingCheck chunk counting', () => {
       const started = Date.now();
       await assert.rejects(streamingCheck(fx.proxyRaw, 'http://example.com/stream/5', streamOpts), /HTTP 500/);
       assert.ok(Date.now() - started < 4000);
+    } finally {
+      await fx.close();
+    }
+  });
+});
+
+describe('HTTP response framing', () => {
+  it('decodes chunks, extensions, trailers and embedded zero-chunk bytes', () => {
+    const headers = 'HTTP/1.1 200 OK\r\nTransfer-Encoding:gzip, Chunked\r\n\r\n';
+    const first = 'hel\r\n0\r\n';
+    const partial = Buffer.from(`${headers}${first.length.toString(16)};foo=bar\r\n${first}\r\n`);
+    assert.equal(parseHttpResponse(partial), null);
+    const response = parseHttpResponse(Buffer.concat([partial, Buffer.from('3\r\nlo!\r\n0\r\nX-Test: yes\r\n\r\n')]));
+    assert.equal(response?.body, 'hel\r\n0\r\nlo!');
+  });
+
+  it('joins a word split across chunks', () => {
+    const response = parseHttpResponse(Buffer.from('HTTP/1.1 200 OK\r\nTransfer-Encoding:Chunked\r\n\r\n2\r\nhe\r\n3\r\nllo\r\n0\r\n\r\n'));
+    assert.equal(response?.body, 'hello');
+  });
+
+  it('parses LF-only headers after an informational response', () => {
+    const response = parseHttpResponse(Buffer.from('HTTP/1.1 100 Continue\n\nHTTP/1.1 200 OK\nContent-Length: 5\n\nhello'));
+    assert.equal(response?.status, 200);
+    assert.equal(response?.body, 'hello');
+  });
+
+  it('decodes gzip and rejects invalid compressed data', () => {
+    const compressed = gzipSync('hello');
+    const headers = Buffer.from(`HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: ${compressed.length}\r\n\r\n`);
+    assert.equal(parseHttpResponse(Buffer.concat([headers, compressed]))?.body, 'hello');
+    assert.throws(() => parseHttpResponse(Buffer.from('HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 3\r\n\r\nbad')), /gzip/);
+  });
+
+  it('rejects invalid and conflicting lengths and truncated chunked responses', () => {
+    for (const length of ['-1', '1, 2']) {
+      assert.throws(() => parseHttpResponse(Buffer.from(`HTTP/1.1 200 OK\r\nContent-Length: ${length}\r\n\r\n`)), /framing/);
+    }
+    assert.throws(() => parseHttpResponse(Buffer.from('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nx'), true), /framing/);
+  });
+
+  it('waits for close when chunked is not the final transfer coding', () => {
+    const response = Buffer.from('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked, gzip\r\n\r\nbody');
+    assert.equal(parseHttpResponse(response), null);
+    assert.equal(parseHttpResponse(response, true)?.body, 'body');
+  });
+});
+
+describe('httpCheck response framing', () => {
+  const opts = {
+    connectTimeoutMs: 2000,
+    timeoutMs: 3000,
+    maxLatency: 3000,
+    insecure: false,
+    strictTLS: true,
+    anonCheck: true,
+  };
+
+  it('returns a complete Content-Length response without waiting for close; Via is not a leak', async () => {
+    const fx = await fixture((sock) => {
+      sock.once('data', () => sock.write('HTTP/1.1 200 OK\r\nVia: proxy\r\nContent-Length: 5\r\n\r\nhello'));
+    });
+    try {
+      const started = Date.now();
+      const response = await httpCheck(fx.proxyRaw, 'http://example.com/', opts);
+      assert.equal(response.body, 'hello');
+      assert.ok(Date.now() - started < 2000);
+    } finally {
+      await fx.close();
+    }
+  });
+
+  it('rejects X-Forwarded-For as a transparency leak', async () => {
+    const fx = await fixture((sock) => {
+      sock.once('data', () => sock.write('HTTP/1.1 200 OK\r\nX-Forwarded-For: 192.0.2.1\r\nContent-Length: 0\r\n\r\n'));
+    });
+    try {
+      await assert.rejects(httpCheck(fx.proxyRaw, 'http://example.com/', opts), /proxy transparent/);
+    } finally {
+      await fx.close();
+    }
+  });
+
+  it('returns redirects without following them', async () => {
+    const fx = await fixture((sock) => {
+      sock.once('data', () => sock.write('HTTP/1.1 302 Found\r\nLocation: http://example.net/\r\nContent-Length: 2\r\n\r\nno'));
+    });
+    try {
+      const response = await httpCheck(fx.proxyRaw, 'http://example.com/', opts);
+      assert.equal(response.status, 302);
+      assert.equal(response.body, 'no');
     } finally {
       await fx.close();
     }
