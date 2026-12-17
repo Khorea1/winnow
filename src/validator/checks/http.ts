@@ -1,5 +1,6 @@
 import type net from 'node:net';
 import tls from 'node:tls';
+import { gunzipSync } from 'node:zlib';
 import { dial, parseLine } from '../../proxy/dial.js';
 import { isBlockedTarget } from '../../proxy/ssrf.js';
 
@@ -9,6 +10,115 @@ export interface HttpCheckResult {
   status: number;
   body: string;
   headers: string;
+}
+
+export interface ParsedHttpResponse {
+  status: number;
+  headers: string;
+  body: string;
+}
+
+export function parseHttpResponse(buffer: Buffer, ended = false): ParsedHttpResponse | null {
+  let offset = 0;
+  for (;;) {
+    const crlfEnd = buffer.indexOf('\r\n\r\n', offset);
+    const lfEnd = buffer.indexOf('\n\n', offset);
+    const headerEnd = crlfEnd < 0 ? lfEnd : lfEnd < 0 ? crlfEnd : Math.min(crlfEnd, lfEnd);
+    if (headerEnd < 0) {
+      if (ended) throw new Error('invalid HTTP framing: incomplete headers');
+      return null;
+    }
+    const headers = buffer.toString('latin1', offset, headerEnd);
+    const lines = headers.split(/\r?\n/);
+    const match = /^HTTP\/\d+\.\d+ ([0-9]{3})(?:\s|$)/.exec(lines[0] ?? '');
+    if (!match) throw new Error('invalid HTTP framing: invalid status line');
+    const status = Number(match[1]);
+    offset = headerEnd + (headerEnd === crlfEnd ? 4 : 2);
+    if (status >= 100 && status < 200) continue;
+
+    const fields = new Map<string, string[]>();
+    for (const line of lines.slice(1)) {
+      const colon = line.indexOf(':');
+      if (colon <= 0) throw new Error('invalid HTTP framing: invalid header');
+      const name = line.slice(0, colon).trim().toLowerCase();
+      const values = fields.get(name) ?? [];
+      values.push(line.slice(colon + 1).trim());
+      fields.set(name, values);
+    }
+    const lengths = (fields.get('content-length') ?? []).flatMap((value) => value.split(',').map((part) => part.trim()));
+    if (lengths.some((value) => !/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))) {
+      throw new Error('invalid HTTP framing: invalid Content-Length');
+    }
+    if (lengths.some((value) => Number(value) !== Number(lengths[0]))) {
+      throw new Error('invalid HTTP framing: conflicting Content-Length');
+    }
+    const encodings = (fields.get('transfer-encoding') ?? []).flatMap((value) => value.split(',').map((token) => token.trim().toLowerCase()));
+    const chunked = encodings.at(-1) === 'chunked';
+    let body: Buffer;
+    if (status === 204 || status === 304) {
+      body = Buffer.alloc(0);
+    } else if (chunked) {
+      const chunks: Buffer[] = [];
+      let pos = offset;
+      for (;;) {
+        const lineEnd = buffer.indexOf('\r\n', pos);
+        if (lineEnd < 0) {
+          if (ended) throw new Error('invalid HTTP framing: truncated chunk size');
+          return null;
+        }
+        const sizeText = buffer.toString('ascii', pos, lineEnd).split(';', 1)[0] ?? '';
+        if (!/^[0-9a-f]+$/i.test(sizeText)) throw new Error('invalid HTTP framing: invalid chunk size');
+        const size = Number.parseInt(sizeText, 16);
+        if (!Number.isSafeInteger(size)) throw new Error('invalid HTTP framing: invalid chunk size');
+        pos = lineEnd + 2;
+        if (size === 0) {
+          for (;;) {
+            const trailerEnd = buffer.indexOf('\r\n', pos);
+            if (trailerEnd < 0) {
+              if (ended) throw new Error('invalid HTTP framing: truncated trailers');
+              return null;
+            }
+            if (trailerEnd === pos) break;
+            if (buffer.indexOf(':', pos) < pos || buffer.indexOf(':', pos) >= trailerEnd) {
+              throw new Error('invalid HTTP framing: invalid trailer');
+            }
+            pos = trailerEnd + 2;
+          }
+          body = Buffer.concat(chunks);
+          break;
+        }
+        if (buffer.length - pos < size + 2) {
+          if (ended) throw new Error('invalid HTTP framing: truncated chunk');
+          return null;
+        }
+        chunks.push(buffer.subarray(pos, pos + size));
+        pos += size;
+        if (buffer[pos] !== 13 || buffer[pos + 1] !== 10) {
+          throw new Error('invalid HTTP framing: invalid chunk terminator');
+        }
+        pos += 2;
+      }
+    } else if (lengths.length > 0 && encodings.length === 0) {
+      const length = Number(lengths[0]);
+      if (buffer.length - offset < length) {
+        if (ended) throw new Error('invalid HTTP framing: truncated body');
+        return null;
+      }
+      body = buffer.subarray(offset, offset + length);
+    } else {
+      if (!ended) return null;
+      body = buffer.subarray(offset);
+    }
+    if (status !== 204 && status !== 304 && (fields.get('content-encoding') ?? []).some((value) => value.trim().toLowerCase() === 'gzip')) {
+      try {
+        body = gunzipSync(body, { maxOutputLength: 2 * 1024 * 1024 });
+      } catch {
+        throw new Error('invalid HTTP response: gzip decompression failed');
+      }
+    }
+    // Redirects are returned to the caller rather than followed to another target.
+    return { status, headers, body: body.toString() };
+  }
 }
 
 export async function httpCheck(
@@ -109,46 +219,37 @@ export async function httpCheck(
 
   return new Promise((resolve, reject) => {
     let buf = Buffer.alloc(0);
-    let headersFound = false;
     let firstByteTime = 0;
     let done = false;
-    let isChunked = false;
-    const processResponse = () => {
+    const processResponse = (ended = false) => {
       if (done) return;
+      let response: ParsedHttpResponse | null;
+      try {
+        response = parseHttpResponse(buf, ended);
+      } catch (error) {
+        done = true;
+        clearTimeout(timeout);
+        unwatchAbort();
+        socket.destroy();
+        reject(error);
+        return;
+      }
+      if (!response) return;
       done = true;
       clearTimeout(timeout);
       unwatchAbort();
       const totalLatency = Date.now() - start;
-      let full = buf.toString();
-      let headerEndIdx = full.indexOf('\r\n\r\n');
-      let headerStr = '';
-      let bodyStr = '';
-      let status = 0;
-      while (headerEndIdx !== -1) {
-        headerStr = full.slice(0, headerEndIdx);
-        bodyStr = full.slice(headerEndIdx + 4);
-        const firstLine = headerStr.split('\r\n')[0] || '';
-        status = parseInt(firstLine.split(' ')[1] || '0', 10);
-        if (status === 100) {
-          full = bodyStr;
-          headerEndIdx = full.indexOf('\r\n\r\n');
-        } else {
-          break;
-        }
-      }
-      if (headerEndIdx === -1) {
-        bodyStr = full;
-      }
+      const { status, headers, body } = response;
       if (opts.anonCheck && status === 200) {
-        const LEAKED_HEADERS = new Set(['x-forwarded-for', 'via', 'forwarded', 'x-real-ip', 'client-ip', 'x-client-ip', 'x-forwarded', 'x-forwarded-host']);
-        const headerLines = headerStr.split('\r\n');
+        const leakedHeaders = ['x-forwarded-for', 'forwarded', 'x-real-ip', 'client-ip', 'x-client-ip'];
+        const headerLines = headers.split(/\r?\n/);
         for (let i = 1; i < headerLines.length; i++) {
           const line = headerLines[i];
           if (line === undefined) continue;
           const sep = line.indexOf(':');
           if (sep === -1) continue;
           const name = line.slice(0, sep).trim().toLowerCase();
-          if (LEAKED_HEADERS.has(name)) {
+          if (leakedHeaders.includes(name)) {
             try {
               socket.destroy();
             } catch {}
@@ -160,7 +261,7 @@ export async function httpCheck(
       try {
         socket.destroy();
       } catch {}
-      resolve({ latency: totalLatency, ttfb, status, body: bodyStr, headers: headerStr });
+      resolve({ latency: totalLatency, ttfb, status, body, headers });
     };
     const timeout = setTimeout(() => {
       if (!done) {
@@ -181,37 +282,18 @@ export async function httpCheck(
       }
       if (buf.length + chunk.length > 2 * 1024 * 1024) {
         done = true;
+        clearTimeout(timeout);
         unwatchAbort();
         socket.destroy();
         reject(new Error('response too large'));
         return;
       }
       buf = Buffer.concat([buf, chunk]);
-      if (!headersFound) {
-        const idx = buf.indexOf('\r\n\r\n');
-        if (idx !== -1) {
-          headersFound = true;
-          const headerLines = buf.slice(0, idx).toString().toLowerCase();
-          if (headerLines.includes('transfer-encoding: chunked')) {
-            isChunked = true;
-          }
-        }
-      }
-      if (headersFound && isChunked) {
-        const headerEnd = buf.indexOf('\r\n\r\n') + 4;
-        if (headerEnd > 3) {
-          const body = buf.slice(headerEnd);
-          // Check if the last chunk is a zero-length chunk (trailing 0\r\n)
-          const trailingZero = body.lastIndexOf(Buffer.from('\r\n0\r\n'));
-          if (trailingZero !== -1 && trailingZero + 5 >= body.length - 2) {
-            processResponse();
-          }
-        }
-      }
+      processResponse();
     };
 
     socket.on('data', onData);
-    socket.on('end', processResponse);
+    socket.on('end', () => processResponse(true));
     // destroy() (abort path) emits only 'close', no 'end'/'error': without
     // this the promise and its timer lived until timeoutMs after cancel.
     socket.on('close', () => {
