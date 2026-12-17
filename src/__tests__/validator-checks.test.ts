@@ -5,6 +5,8 @@ import { after, before, describe, it } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { httpCheck, parseHttpResponse } from '../validator/checks/http.js';
 import { streamingCheck } from '../validator/checks/streaming.js';
+import { buildOptionsFromConfig } from '../validator/index.js';
+import { validateSingleProxy } from '../validator/runner.js';
 
 // Fake CONNECT proxy piping to a local raw target server. The target host in
 // URLs is a public name (localhost targets are SSRF-blocked by design); the
@@ -228,6 +230,56 @@ describe('httpCheck response framing', () => {
       const response = await httpCheck(fx.proxyRaw, 'http://example.com/', opts);
       assert.equal(response.status, 302);
       assert.equal(response.body, 'no');
+    } finally {
+      await fx.close();
+    }
+  });
+});
+
+describe('validator time budget', () => {
+  // This integration test exercises the real deadline against a stalled socket.
+  it('stops a stalled HTTP response at the global deadline', async () => {
+    const fx = await fixture((sock) => {
+      sock.once('data', () => sock.write('HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial'));
+    });
+    try {
+      const opts = buildOptionsFromConfig({}, { mode: 'strict', strictTLS: false, baseUrl: 'http://example.com' });
+      opts.timeouts.totalMs = 150;
+      const started = Date.now();
+      const result = await validateSingleProxy(fx.proxyRaw, opts);
+      assert.equal(result.valid, false);
+      assert.notEqual(result.stage, 'cancelled');
+      assert.match(result.error ?? '', /time budget exceeded.*150/);
+      assert.ok(Date.now() - started < 2000);
+    } finally {
+      await fx.close();
+    }
+  });
+
+  it('derives a budget when a direct caller omits it or supplies NaN', async () => {
+    const fx = await fixture(() => {});
+    try {
+      for (const totalMs of [undefined, Number.NaN]) {
+        const opts = buildOptionsFromConfig({}, { mode: 'tcp-only' });
+        Object.assign(opts.timeouts, { totalMs });
+        const result = await validateSingleProxy(fx.proxyRaw, opts);
+        assert.equal(result.valid, true);
+      }
+    } finally {
+      await fx.close();
+    }
+  });
+
+  it('keeps caller cancellation distinct from the deadline', async () => {
+    const controller = new AbortController();
+    const fx = await fixture((sock) => {
+      sock.once('data', () => controller.abort());
+    });
+    try {
+      const opts = buildOptionsFromConfig({}, { strictTLS: false, baseUrl: 'http://example.com' });
+      const result = await validateSingleProxy(fx.proxyRaw, opts, controller.signal);
+      assert.equal(result.stage, 'cancelled');
+      assert.equal(result.error, 'aborted');
     } finally {
       await fx.close();
     }

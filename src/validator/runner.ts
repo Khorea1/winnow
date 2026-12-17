@@ -4,7 +4,7 @@ import { httpCheck } from './checks/http.js';
 import { streamingCheck } from './checks/streaming.js';
 import { parseProxyForTcp, tcpCheck } from './checks/tcp.js';
 import { tlsCheck } from './checks/tls.js';
-import type { ProgressCallback, ProxyResult, ValidatorOptions } from './types.js';
+import type { ProgressCallback, ProxyResult, Timeouts, ValidatorOptions } from './types.js';
 
 const logger = createLogger('validator-runner');
 
@@ -32,6 +32,14 @@ function withAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   });
 }
 
+export function deriveTotalMs(timeouts: Omit<Timeouts, 'totalMs'>, mode: ValidatorOptions['mode'], strictTLS: boolean): number {
+  if (mode === 'tcp-only') return timeouts.tcpMs;
+  const quick = timeouts.httpMs + (strictTLS ? timeouts.tlsMs : 0);
+  if (mode === 'strict') return quick + 2 * timeouts.streamMs;
+  if (mode === 'standard' || mode === 'stream') return quick + timeouts.streamMs;
+  return quick;
+}
+
 export async function validateSingleProxy(proxyRaw: string, opts: ValidatorOptions, abortSignal?: AbortSignal): Promise<ProxyResult> {
   const trimmed = proxyRaw.trim();
   if (!trimmed || trimmed.startsWith('#')) {
@@ -44,159 +52,198 @@ export async function validateSingleProxy(proxyRaw: string, opts: ValidatorOptio
     return fail(trimmed, 'parse', 'invalid format');
   }
 
+  const totalMs =
+    Number.isFinite(opts.timeouts.totalMs) && opts.timeouts.totalMs > 0 ? opts.timeouts.totalMs : deriveTotalMs(opts.timeouts, opts.mode, opts.strictTLS);
+  const deadline = performance.now() + totalMs;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), totalMs);
+  const signal = abortSignal ? AbortSignal.any([abortSignal, controller.signal]) : controller.signal;
+  const remaining = (phaseMs: number) => {
+    if (signal.aborted) throw new Error('aborted');
+    const left = deadline - performance.now();
+    if (left <= 0) throw new Error('time budget exceeded');
+    return Math.min(phaseMs, Math.ceil(left));
+  };
+  const interrupted = (stage: string): ProxyResult | undefined => {
+    if (signal.aborted && signal.reason === abortSignal?.reason && abortSignal?.aborted) return fail(trimmed, 'cancelled', 'aborted');
+    if (controller.signal.aborted || performance.now() >= deadline) return fail(trimmed, stage, `time budget exceeded (${totalMs}ms)`);
+    return undefined;
+  };
+
   try {
-    await withAbort(tcpCheck(tcpInfo.host, tcpInfo.port, opts.timeouts.tcpMs, abortSignal), abortSignal);
-  } catch {
-    if (abortSignal?.aborted) return fail(trimmed, 'cancelled', 'aborted');
-    return fail(trimmed, 'tcp', 'TCP unreachable', { httpCode: 0 });
-  }
-
-  if (abortSignal?.aborted) return fail(trimmed, 'cancelled', 'aborted');
-
-  // Stage A - HTTP /ip
-  if (opts.mode !== 'tcp-only') {
     try {
-      const target = `${opts.baseUrl.replace(/\/$/, '')}/ip`;
-      const res = await withAbort(
-        httpCheck(trimmed, target, {
-          connectTimeoutMs: opts.timeouts.tcpMs,
-          timeoutMs: opts.timeouts.httpMs,
-          maxLatency: opts.maxLatency,
-          insecure: opts.insecure,
-          strictTLS: opts.strictTLS,
-          anonCheck: opts.anonCheck,
-          ...(abortSignal ? { abortSignal } : {}),
-        }),
-        abortSignal,
-      );
+      await withAbort(tcpCheck(tcpInfo.host, tcpInfo.port, remaining(opts.timeouts.tcpMs), signal), signal);
+    } catch {
+      const result = interrupted('tcp');
+      if (result) return result;
+      return fail(trimmed, 'tcp', 'TCP unreachable', { httpCode: 0 });
+    }
 
-      if (res.status !== 200) {
-        return fail(trimmed, 'http', `HTTP ${res.status}`, { httpCode: res.status, latency: res.latency });
-      }
+    {
+      const result = interrupted('timeout');
+      if (result) return result;
+    }
 
-      if (res.latency > opts.maxLatency) {
-        return fail(trimmed, 'http', `latency ${res.latency}ms > ${opts.maxLatency}ms`, { httpCode: res.status, latency: res.latency });
-      }
+    // Stage A - HTTP /ip
+    if (opts.mode !== 'tcp-only') {
+      try {
+        const target = `${opts.baseUrl.replace(/\/$/, '')}/ip`;
+        const res = await withAbort(
+          httpCheck(trimmed, target, {
+            connectTimeoutMs: remaining(opts.timeouts.tcpMs),
+            timeoutMs: remaining(opts.timeouts.httpMs),
+            maxLatency: opts.maxLatency,
+            insecure: opts.insecure,
+            strictTLS: opts.strictTLS,
+            anonCheck: opts.anonCheck,
+            abortSignal: signal,
+          }),
+          signal,
+        );
 
-      // Only enforce 'origin' body content check if using httpbin.
-      // Custom baseUrls just need a 200 OK within the latency budget.
-      const isHttpbin = opts.baseUrl.includes('httpbin.org');
-      if (isHttpbin && !res.body.includes('origin')) {
-        return fail(trimmed, 'http', 'invalid content', { httpCode: res.status, latency: res.latency });
-      }
-      // Anonymity check: httpbin echoes the egress chain in `"origin"`. A
-      // comma-separated value means the proxy forwarded the client IP
-      // (X-Forwarded-For chain) — the proxy is transparent, not anonymous.
-      // Response-header scanning alone (httpCheck) almost never fires because
-      // the leak is in the body, not the headers.
-      if (opts.anonCheck && isHttpbin) {
-        const originMatch = res.body.match(/"origin"\s*:\s*"([^"]*)"/);
-        if (originMatch?.[1]?.includes(',')) {
-          return fail(trimmed, 'http', 'transparent proxy', { httpCode: res.status, latency: res.latency });
+        if (res.status !== 200) {
+          return fail(trimmed, 'http', `HTTP ${res.status}`, { httpCode: res.status, latency: res.latency });
         }
+
+        if (res.latency > opts.maxLatency) {
+          return fail(trimmed, 'http', `latency ${res.latency}ms > ${opts.maxLatency}ms`, { httpCode: res.status, latency: res.latency });
+        }
+
+        // Only enforce 'origin' body content check if using httpbin.
+        // Custom baseUrls just need a 200 OK within the latency budget.
+        const isHttpbin = opts.baseUrl.includes('httpbin.org');
+        if (isHttpbin && !res.body.includes('origin')) {
+          return fail(trimmed, 'http', 'invalid content', { httpCode: res.status, latency: res.latency });
+        }
+        // Anonymity check: httpbin echoes the egress chain in `"origin"`. A
+        // comma-separated value means the proxy forwarded the client IP
+        // (X-Forwarded-For chain) — the proxy is transparent, not anonymous.
+        // Response-header scanning alone (httpCheck) almost never fires because
+        // the leak is in the body, not the headers.
+        if (opts.anonCheck && isHttpbin) {
+          const originMatch = res.body.match(/"origin"\s*:\s*"([^"]*)"/);
+          if (originMatch?.[1]?.includes(',')) {
+            return fail(trimmed, 'http', 'transparent proxy', { httpCode: res.status, latency: res.latency });
+          }
+        }
+      } catch (e: unknown) {
+        const result = interrupted('http');
+        if (result) return result;
+        const err = e instanceof Error ? e : new Error(String(e));
+        const errCode = (err as Error & { code?: string }).code || '';
+        const msg = err.message;
+        if (msg.includes('transparent')) {
+          return fail(trimmed, 'http', 'transparent proxy');
+        }
+        if (msg.includes('TLS invalid') || msg.includes('self-signed') || errCode === 'TLS_ERROR') {
+          return fail(trimmed, 'tls', msg);
+        }
+        return fail(trimmed, 'http', msg);
       }
-    } catch (e: unknown) {
-      if (abortSignal?.aborted) return fail(trimmed, 'cancelled', 'aborted');
-      const err = e instanceof Error ? e : new Error(String(e));
-      const errCode = (err as Error & { code?: string }).code || '';
-      const msg = err.message;
-      if (msg.includes('transparent')) {
-        return fail(trimmed, 'http', 'transparent proxy');
-      }
-      if (msg.includes('TLS invalid') || msg.includes('self-signed') || errCode === 'TLS_ERROR') {
-        return fail(trimmed, 'tls', msg);
-      }
-      return fail(trimmed, 'http', msg);
     }
-  }
-  if (abortSignal?.aborted) return fail(trimmed, 'cancelled', 'aborted');
-
-  // Stage TLS explicit - check self-signed if strictTLS=true
-  if (opts.strictTLS && opts.mode !== 'tcp-only') {
-    try {
-      const tlsHost = opts.tlsHost || 'www.google.com';
-      const tlsPort = opts.tlsPort || 443;
-      const tlsRes = await withAbort(
-        tlsCheck(trimmed, tlsHost, tlsPort, {
-          connectTimeoutMs: opts.timeouts.tlsMs,
-          insecure: opts.insecure,
-          strictTLS: true,
-          ...(abortSignal ? { abortSignal } : {}),
-        }),
-        abortSignal,
-      );
-      if (!tlsRes.authorized && !opts.insecure) {
-        return fail(trimmed, 'tls', `TLS invalid: ${tlsRes.error}`);
-      }
-    } catch (e: unknown) {
-      if (abortSignal?.aborted) return fail(trimmed, 'cancelled', 'aborted');
-      const msg = e instanceof Error ? e.message : String(e);
-      if (msg.includes('TLS invalid') || msg.includes('self-signed') || msg.includes('certificate')) {
-        return fail(trimmed, 'tls', msg);
-      }
-      // Any other error (timeout, network) means TLS check failed
-      return fail(trimmed, 'tls', `TLS check failed: ${msg}`);
+    {
+      const result = interrupted('timeout');
+      if (result) return result;
     }
-  }
 
-  if (abortSignal?.aborted) return fail(trimmed, 'cancelled', 'aborted');
-
-  // Stage B - light streaming
-  if (opts.mode === 'standard' || opts.mode === 'strict' || opts.mode === 'stream') {
-    try {
-      const streamUrl = `${opts.baseUrl.replace(/\/$/, '')}/stream/5?delay=0.2`;
-      const res = await withAbort(
-        streamingCheck(trimmed, streamUrl, {
-          connectTimeoutMs: opts.timeouts.tcpMs,
-          maxTime: opts.timeouts.streamMs,
-          ttfbRatio: opts.ttfbRatio,
-          maxGap: opts.maxGap,
-          insecure: opts.insecure,
-          strictTLS: opts.strictTLS,
-          expectedChunks: 5,
-          ...(abortSignal ? { abortSignal } : {}),
-        }),
-        abortSignal,
-      );
-      const minChunks = Math.max(1, Math.floor(5 * 0.5));
-      if (res.chunks < minChunks) {
-        return fail(trimmed, 'stream', `insufficient chunks ${res.chunks}/5`, { chunks: res.chunks, ttfb: res.ttfb });
+    // Stage TLS explicit - check self-signed if strictTLS=true
+    if (opts.strictTLS && opts.mode !== 'tcp-only') {
+      try {
+        const tlsHost = opts.tlsHost || 'www.google.com';
+        const tlsPort = opts.tlsPort || 443;
+        const tlsRes = await withAbort(
+          tlsCheck(trimmed, tlsHost, tlsPort, {
+            connectTimeoutMs: remaining(opts.timeouts.tlsMs),
+            insecure: opts.insecure,
+            strictTLS: true,
+            abortSignal: signal,
+          }),
+          signal,
+        );
+        if (!tlsRes.authorized && !opts.insecure) {
+          return fail(trimmed, 'tls', `TLS invalid: ${tlsRes.error}`);
+        }
+      } catch (e: unknown) {
+        const result = interrupted('tls');
+        if (result) return result;
+        const msg = e instanceof Error ? e.message : String(e);
+        if (msg.includes('TLS invalid') || msg.includes('self-signed') || msg.includes('certificate')) {
+          return fail(trimmed, 'tls', msg);
+        }
+        // Any other error (timeout, network) means TLS check failed
+        return fail(trimmed, 'tls', `TLS check failed: ${msg}`);
       }
-    } catch (e: unknown) {
-      if (abortSignal?.aborted) return fail(trimmed, 'cancelled', 'aborted');
-      return fail(trimmed, 'stream', e instanceof Error ? e.message : String(e));
     }
-  }
 
-  if (abortSignal?.aborted) return fail(trimmed, 'cancelled', 'aborted');
+    {
+      const result = interrupted('timeout');
+      if (result) return result;
+    }
 
-  // Stage D - heavy streaming (no POST check yet)
-  if (opts.mode === 'strict') {
-    try {
-      const stream20Url = `${opts.baseUrl.replace(/\/$/, '')}/stream/20?delay=0.1`;
-      const res = await withAbort(
-        streamingCheck(trimmed, stream20Url, {
-          connectTimeoutMs: opts.timeouts.tcpMs,
-          maxTime: opts.timeouts.streamMs,
-          ttfbRatio: opts.ttfbRatio,
-          maxGap: opts.maxGap,
-          insecure: opts.insecure,
-          strictTLS: opts.strictTLS,
-          expectedChunks: 20,
-          ...(abortSignal ? { abortSignal } : {}),
-        }),
-        abortSignal,
-      );
-      if (res.chunks < Math.max(1, Math.floor(20 * 0.5))) {
-        return fail(trimmed, 'stream20', `insufficient chunks ${res.chunks}/20`, { chunks: res.chunks });
+    // Stage B - light streaming
+    if (opts.mode === 'standard' || opts.mode === 'strict' || opts.mode === 'stream') {
+      try {
+        const streamUrl = `${opts.baseUrl.replace(/\/$/, '')}/stream/5?delay=0.2`;
+        const res = await withAbort(
+          streamingCheck(trimmed, streamUrl, {
+            connectTimeoutMs: remaining(opts.timeouts.tcpMs),
+            maxTime: remaining(opts.timeouts.streamMs),
+            ttfbRatio: opts.ttfbRatio,
+            maxGap: opts.maxGap,
+            insecure: opts.insecure,
+            strictTLS: opts.strictTLS,
+            expectedChunks: 5,
+            abortSignal: signal,
+          }),
+          signal,
+        );
+        const minChunks = Math.max(1, Math.floor(5 * 0.5));
+        if (res.chunks < minChunks) {
+          return fail(trimmed, 'stream', `insufficient chunks ${res.chunks}/5`, { chunks: res.chunks, ttfb: res.ttfb });
+        }
+      } catch (e: unknown) {
+        const result = interrupted('stream');
+        if (result) return result;
+        return fail(trimmed, 'stream', e instanceof Error ? e.message : String(e));
       }
-    } catch (e: unknown) {
-      if (abortSignal?.aborted) return fail(trimmed, 'cancelled', 'aborted');
-      return fail(trimmed, 'stream20', e instanceof Error ? e.message : String(e));
     }
-  }
 
-  return { proxy: trimmed, valid: true, stage: 'ok' };
+    {
+      const result = interrupted('timeout');
+      if (result) return result;
+    }
+
+    // Stage D - heavy streaming (no POST check yet)
+    if (opts.mode === 'strict') {
+      try {
+        const stream20Url = `${opts.baseUrl.replace(/\/$/, '')}/stream/20?delay=0.1`;
+        const res = await withAbort(
+          streamingCheck(trimmed, stream20Url, {
+            connectTimeoutMs: remaining(opts.timeouts.tcpMs),
+            maxTime: remaining(opts.timeouts.streamMs),
+            ttfbRatio: opts.ttfbRatio,
+            maxGap: opts.maxGap,
+            insecure: opts.insecure,
+            strictTLS: opts.strictTLS,
+            expectedChunks: 20,
+            abortSignal: signal,
+          }),
+          signal,
+        );
+        if (res.chunks < Math.max(1, Math.floor(20 * 0.5))) {
+          return fail(trimmed, 'stream20', `insufficient chunks ${res.chunks}/20`, { chunks: res.chunks });
+        }
+      } catch (e: unknown) {
+        const result = interrupted('stream20');
+        if (result) return result;
+        return fail(trimmed, 'stream20', e instanceof Error ? e.message : String(e));
+      }
+    }
+
+    return interrupted('timeout') ?? { proxy: trimmed, valid: true, stage: 'ok' };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function runValidation(

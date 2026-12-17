@@ -5,6 +5,7 @@ export interface Timeouts {
   httpMs: number;
   tlsMs: number;
   streamMs: number;
+  totalMs: number;
 }
 
 export interface ValidatorOptions {

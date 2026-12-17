@@ -6,7 +6,7 @@ import { DEFAULTS, loadConfig, sanitizeValidationBaseUrl, sanitizeValidationTlsH
 import { createLogger } from '../logger.js';
 import { replaceValidatedProxies } from '../proxy/proxyFile.js';
 import { publicProxyKey, redactProxyText } from '../proxy/redact.js';
-import { runValidation } from './runner.js';
+import { deriveTotalMs, runValidation } from './runner.js';
 import type { ProgressCallback, ProxyResult, Timeouts, ValidatorOptions, ValidatorOptionsOverrides } from './types.js';
 
 const logger = createLogger('validator');
@@ -43,12 +43,14 @@ export function buildOptionsFromConfig(config: ValidationConfigFragment, overrid
   const connectSeconds = clampInt(overrides.connectTimeout ?? config.validationConnectTimeout, 1, 30, 4);
   const tcpMs = clampInt(connectSeconds * 1000, 1000, 30000, 4000);
   const maxLatency = clampInt(overrides.maxLatency ?? config.validationMaxLatency, 500, 30000, 7000);
-  const timeouts: Timeouts = {
+  const strictTLS = overrides.strictTLS ?? config.validationStrictTLS ?? true;
+  const phases = {
     tcpMs,
     httpMs: clampInt(maxLatency + tcpMs, 1500, 60000, 11000),
     tlsMs: clampInt(tcpMs, 1000, 30000, 4000),
-    streamMs: clampInt(mode === 'strict' ? 35000 : 25000, 1000, 60000, 25000),
+    streamMs: Math.min(40000, Math.max(2000, maxLatency + 5000)),
   };
+  const timeouts: Timeouts = { ...phases, totalMs: deriveTotalMs(phases, mode, strictTLS) };
   return {
     threads: clampInt(overrides.threads ?? config.validationThreads, 1, 200, 20),
     mode,
@@ -58,7 +60,7 @@ export function buildOptionsFromConfig(config: ValidationConfigFragment, overrid
     ttfbRatio: clampInt(overrides.ttfbRatio ?? config.validationTtfbRatio, 1, 100, 100),
     maxGap: clampInt(overrides.maxGap ?? config.validationMaxGap, 0, 60000, 5000),
     insecure: overrides.insecure ?? config.validationInsecure ?? false,
-    strictTLS: overrides.strictTLS ?? config.validationStrictTLS ?? true,
+    strictTLS,
     anonCheck: overrides.anonCheck ?? config.validationAnonCheck ?? true,
     throttle: clampInt(overrides.throttle ?? config.validationThrottle, 0, 5000, 100),
     tlsHost: sanitizeValidationTlsHost(overrides.tlsHost) ?? sanitizeValidationTlsHost(config.validationTlsHost) ?? DEFAULTS.validationTlsHost,
