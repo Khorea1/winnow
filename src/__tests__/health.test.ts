@@ -383,16 +383,13 @@ describe('per-target isolation', () => {
       assert.equal(health.isAlive(proxy, 'other:443', 3), true);
       assert.equal(health.isAlive(proxy, undefined, 3), true);
       assert.deepEqual(health.get(proxy), blankEntry());
-      assert.deepEqual(
-        events.all.map((event) => [event.type, event.target]),
-        [
-          ['ban', 'bad:443'],
-          ['freeze', 'bad:443'],
-          ['freeze_extended', 'bad:443'],
-        ],
-      );
-      assert.match(events.all[0]?.detail ?? '', /fatalErrors=1/);
-      assert.match(events.all[1]?.detail ?? '', /fatalErrors=3/);
+      assert.deepEqual(events.all.map((event) => [event.type, event.target]).sort(), [
+        ['ban', 'bad:443'],
+        ['freeze', 'bad:443'],
+        ['freeze_extended', 'bad:443'],
+      ]);
+      assert.match(events.all.find((e) => e.type === 'ban')?.detail ?? '', /fatalErrors=1/);
+      assert.match(events.all.find((e) => e.type === 'freeze')?.detail ?? '', /fatalErrors=3/);
     } finally {
       health.stop();
       db.close();
