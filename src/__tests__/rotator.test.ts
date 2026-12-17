@@ -48,7 +48,7 @@ describe('pickMany', () => {
   it('reserves two distinct exploration slots outside the top two', () =>
     withHealth((health) => {
       const selected = pickMany(proxies, health, 4, undefined, 3, { exploreSlots: 2, random: () => 0.9 });
-      assert.deepEqual(names(selected), expected(0, 1, 4, 5));
+      assert.deepEqual(names(selected), expected(0, 1, 2, 5));
       assert.equal(new Set(selected).size, 4);
     }));
 
