@@ -132,7 +132,7 @@ describe('buildOptionsFromConfig', () => {
     assert.equal(opts.threads, 20);
     assert.equal(opts.mode, 'quick');
     assert.equal(opts.baseUrl, 'http://httpbin.org');
-    assert.deepEqual(opts.timeouts, { tcpMs: 4000, httpMs: 11000, tlsMs: 4000, streamMs: 25000 });
+    assert.deepEqual(opts.timeouts, { tcpMs: 4000, httpMs: 11000, tlsMs: 4000, streamMs: 12000, totalMs: 15000 });
     assert.equal(opts.maxLatency, 7000);
     assert.equal(opts.ttfbRatio, 100);
     assert.equal(opts.maxGap, 5000);
@@ -164,7 +164,7 @@ describe('buildOptionsFromConfig', () => {
     assert.equal(opts.mode, 'strict');
     assert.equal(opts.baseUrl, 'http://example.com');
     assert.equal(opts.maxLatency, 1234);
-    assert.deepEqual(opts.timeouts, { tcpMs: 9000, httpMs: 10234, tlsMs: 9000, streamMs: 35000 });
+    assert.deepEqual(opts.timeouts, { tcpMs: 9000, httpMs: 10234, tlsMs: 9000, streamMs: 6234, totalMs: 31702 });
     assert.equal(opts.ttfbRatio, 50);
     assert.equal(opts.maxGap, 999);
     assert.equal(opts.insecure, true);
@@ -177,9 +177,16 @@ describe('buildOptionsFromConfig', () => {
 
   it('resolves bounded budgets for the selected stage modes', () => {
     const standard = buildOptionsFromConfig({ validationMode: 'standard', validationConnectTimeout: 30, validationMaxLatency: 30000 });
-    assert.deepEqual(standard.timeouts, { tcpMs: 30000, httpMs: 60000, tlsMs: 30000, streamMs: 25000 });
+    assert.deepEqual(standard.timeouts, { tcpMs: 30000, httpMs: 60000, tlsMs: 30000, streamMs: 35000, totalMs: 125000 });
     const strictOverride = buildOptionsFromConfig({ validationMode: 'quick' }, { mode: 'strict', connectTimeout: 30 });
-    assert.deepEqual(strictOverride.timeouts, { tcpMs: 30000, httpMs: 37000, tlsMs: 30000, streamMs: 35000 });
+    assert.deepEqual(strictOverride.timeouts, { tcpMs: 30000, httpMs: 37000, tlsMs: 30000, streamMs: 12000, totalMs: 91000 });
+  });
+
+  it('uses mode and TLS when calculating default budgets', () => {
+    assert.equal(buildOptionsFromConfig({}, { mode: 'standard' }).timeouts.totalMs, 27000);
+    assert.equal(buildOptionsFromConfig({}, { mode: 'strict' }).timeouts.totalMs, 39000);
+    assert.equal(buildOptionsFromConfig({}, { mode: 'stream', strictTLS: false }).timeouts.totalMs, 23000);
+    assert.equal(buildOptionsFromConfig({}, { mode: 'tcp-only' }).timeouts.totalMs, 4000);
   });
 
   it('accepts tcp-only as a mode from config', () => {
@@ -268,7 +275,7 @@ describe('buildOptionsFromConfig sanitize', () => {
     assert.equal(opts.threads, 20);
     assert.equal(opts.throttle, 100);
     assert.equal(opts.tlsPort, 443);
-    assert.deepEqual(opts.timeouts, { tcpMs: 4000, httpMs: 11000, tlsMs: 4000, streamMs: 25000 });
+    assert.deepEqual(opts.timeouts, { tcpMs: 4000, httpMs: 11000, tlsMs: 4000, streamMs: 12000, totalMs: 15000 });
     assert.equal(opts.maxLatency, 7000);
   });
 
