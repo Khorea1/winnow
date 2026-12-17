@@ -11,6 +11,7 @@ describe('bind host', () => {
     assert.equal(resolveBindHost({ WINNOW_HOST: '  ' }), '127.0.0.1');
     assert.equal(resolveBindHost({ WINNOW_HOST: ' 0.0.0.0 ' }), '0.0.0.0');
     assert.equal(resolveBindHost({ WINNOW_HOST: '::1' }), '::1');
+    assert.equal(resolveBindHost({ WINNOW_HOST: '[::1]' }), '::1');
   });
 
   it('rejects unsafe host values', () => {
@@ -20,7 +21,7 @@ describe('bind host', () => {
   });
 
   it('recognizes loopback hosts', () => {
-    for (const host of ['127.0.0.1', '127.255.255.255', '::1', 'LOCALHOST']) assert.equal(isLoopbackHost(host), true);
+    for (const host of ['127.0.0.1', '127.255.255.255', '::1', '[::1]', 'LOCALHOST']) assert.equal(isLoopbackHost(host), true);
     for (const host of ['128.0.0.1', '0.0.0.0', 'example.com']) assert.equal(isLoopbackHost(host), false);
   });
 });

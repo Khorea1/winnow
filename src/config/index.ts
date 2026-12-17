@@ -8,13 +8,15 @@ import { canonicalTargetKey } from '../proxy/targetKey.js';
 
 const logger = createLogger('config');
 export function resolveBindHost(env: NodeJS.ProcessEnv = process.env): string {
-  const host = env.WINNOW_HOST?.trim() || '127.0.0.1';
+  const raw = env.WINNOW_HOST?.trim() || '127.0.0.1';
+  const host = raw.startsWith('[') && raw.endsWith(']') ? raw.slice(1, -1) : raw;
   if (/[\s/@\\?#]/.test(host)) throw new Error('Invalid WINNOW_HOST: expected a hostname or IP address');
   return host;
 }
 
 export function isLoopbackHost(host: string): boolean {
-  return host.toLowerCase() === 'localhost' || host === '::1' || (net.isIPv4(host) && host.startsWith('127.'));
+  const h = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  return h.toLowerCase() === 'localhost' || h === '::1' || (net.isIPv4(h) && h.startsWith('127.'));
 }
 
 // Config resolution path: WINNOW_CONFIG env > --config cli flag (set in index.ts) > default.
