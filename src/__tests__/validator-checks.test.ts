@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import net from 'node:net';
-import { describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import { httpCheck } from '../validator/checks/http.js';
 import { streamingCheck } from '../validator/checks/streaming.js';
 
@@ -36,6 +36,16 @@ async function fixture(onTarget: (sock: net.Socket) => void) {
     },
   };
 }
+
+let previousPrivateUpstreams: string | undefined;
+before(() => {
+  previousPrivateUpstreams = process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS;
+  process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS = '1';
+});
+after(() => {
+  if (previousPrivateUpstreams === undefined) delete process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS;
+  else process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS = previousPrivateUpstreams;
+});
 
 const streamOpts = {
   connectTimeoutMs: 2000,

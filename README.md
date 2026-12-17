@@ -211,6 +211,8 @@ Point your browser to `http://localhost:8080/dashboard`. Use Winnow as your HTTP
 
 Winnow binds to `127.0.0.1` by default. Set `WINNOW_HOST=0.0.0.0` to listen on all IPv4 interfaces, or set it to another local address. A non-loopback bind without `WINNOW_TOKEN` leaves both the proxy and dashboard open to the network.
 
+Upstream proxies on private, LAN, loopback or other blocked addresses are refused by default, including when any DNS answer is blocked. Winnow pins an approved upstream IP for the TCP connection. To use trusted private upstreams, explicitly set `WINNOW_ALLOW_PRIVATE_UPSTREAMS=1` (also accepts `true` or `yes`, case-insensitively); this disables the upstream address guard and uses normal DNS resolution. Existing private upstream configurations require this opt-in. Target SSRF protections still apply.
+
 ### Docker
 
 ```bash
@@ -340,6 +342,8 @@ Any flag left unset falls back to the matching `validation*` field in `config.js
 ### Authentication
 
 Set `WINNOW_TOKEN` (or the aliases `DASHBOARD_TOKEN` / `API_TOKEN`) to require a bearer token for all `/api/`, `/dashboard`, `/events`, `/__stats`, and `/metrics` access. The dashboard prompts for the token on its first unauthorized request, then stores it in browser local storage for API and SSE requests. Without a token configured, all routes are open. Configure a Prometheus scrape job with an `Authorization: Bearer <token>` header if token authentication is enabled. Metrics are process-local and reset on restart.
+
+The token travels over plain HTTP unless a TLS reverse proxy is used, so it can be intercepted and replayed on a LAN. Browser localStorage also exposes it to any successful cross-site scripting attack. Keep the default loopback bind where possible; do not expose Winnow without a TLS reverse proxy or VPN, and set `WINNOW_TOKEN` whenever exposing it. The token does not authenticate proxy traffic.
 
 ---
 

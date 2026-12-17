@@ -17,14 +17,21 @@ import { applyServerTimeouts, createProxyServer, getProxyConnectionStats } from 
 const TARGET_HOST = 'winnow-test-target';
 const TARGET_ADDRESS = '198.51.100.42';
 let dnsLookupMock: ReturnType<typeof mock.method>;
+let previousPrivateUpstreams: string | undefined;
 before(() => {
+  previousPrivateUpstreams = process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS;
+  process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS = '1';
   const originalLookup = dns.promises.lookup.bind(dns.promises);
   dnsLookupMock = mock.method(dns.promises, 'lookup', ((hostname: string, options: object) => {
     if (hostname === TARGET_HOST) return Promise.resolve([{ address: TARGET_ADDRESS, family: 4 }]);
     return originalLookup(hostname, options);
   }) as typeof dns.promises.lookup);
 });
-after(() => dnsLookupMock?.mock.restore());
+after(() => {
+  dnsLookupMock?.mock.restore();
+  if (previousPrivateUpstreams === undefined) delete process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS;
+  else process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS = previousPrivateUpstreams;
+});
 const BASE_CONFIG = {
   ...DEFAULTS,
   port: 0,

@@ -50,7 +50,13 @@ describe('redactProxyText', () => {
   });
 });
 
-it('keeps raw proxy keys in validation callbacks but redacts returned display results', async () => {
+it('keeps raw proxy keys in validation callbacks but redacts returned display results', async (t) => {
+  const previous = process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS;
+  process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS = '1';
+  t.after(() => {
+    if (previous === undefined) delete process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS;
+    else process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS = previous;
+  });
   const server = net.createServer((socket) => socket.destroy());
   try {
     server.listen(0, '127.0.0.1');

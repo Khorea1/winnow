@@ -1,0 +1,31 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { it } from 'node:test';
+import { isSafeProxyFile } from '../dashboard/auth.js';
+
+it('confines existing and missing proxy files through resolved symlinks', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'winnow-auth-path-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const base = path.join(root, 'data');
+  const inside = path.join(base, 'inside');
+  const outside = path.join(root, 'outside');
+  fs.mkdirSync(inside, { recursive: true });
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(inside, 'proxies.txt'), '');
+  fs.writeFileSync(path.join(outside, 'proxies.txt'), '');
+  fs.symlinkSync(path.join(outside, 'proxies.txt'), path.join(base, 'outside-file'));
+  fs.symlinkSync(path.join(inside, 'proxies.txt'), path.join(base, 'inside-file'));
+  fs.symlinkSync(outside, path.join(base, 'outside-dir'));
+  fs.symlinkSync(inside, path.join(base, 'inside-dir'));
+  fs.symlinkSync(path.join(outside, 'missing'), path.join(base, 'dangling'));
+  assert.equal(isSafeProxyFile(path.join(base, 'outside-file'), base), false);
+  assert.equal(isSafeProxyFile(path.join(base, 'inside-file'), base), true);
+  assert.equal(isSafeProxyFile(path.join(inside, 'new', 'proxies.txt'), base), true);
+  assert.equal(isSafeProxyFile(path.join(base, 'outside-dir', 'new', 'proxies.txt'), base), false);
+  assert.equal(isSafeProxyFile(path.join(base, 'inside-dir', 'new', 'proxies.txt'), base), true);
+  assert.equal(isSafeProxyFile(path.join(base, 'dangling'), base), false);
+  assert.equal(isSafeProxyFile(path.join(outside, 'proxies.txt'), base), false);
+  assert.equal(isSafeProxyFile(path.join(base, 'new'), path.join(root, 'absent')), false);
+});

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import type { IncomingMessage } from 'node:http';
 import path from 'node:path';
 
@@ -25,7 +26,28 @@ export function isAuthorized(req: IncomingMessage): boolean {
 
 export function isSafeProxyFile(filePath: string, allowedDir: string): boolean {
   if (typeof filePath !== 'string' || !filePath || filePath.includes('\0')) return false;
-  const base = path.resolve(allowedDir);
-  const resolved = path.resolve(filePath);
-  return resolved === base || resolved.startsWith(base + path.sep);
+  try {
+    const base = fs.realpathSync(allowedDir);
+    let candidate = path.resolve(filePath);
+    while (true) {
+      try {
+        const resolved = fs.realpathSync(candidate);
+        const relative = path.relative(base, resolved);
+        return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+        try {
+          fs.lstatSync(candidate);
+          return false;
+        } catch (statError) {
+          if ((statError as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+        }
+        const parent = path.dirname(candidate);
+        if (parent === candidate) return false;
+        candidate = parent;
+      }
+    }
+  } catch {
+    return false;
+  }
 }
