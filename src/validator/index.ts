@@ -7,7 +7,7 @@ import { createLogger } from '../logger.js';
 import { replaceValidatedProxies } from '../proxy/proxyFile.js';
 import { publicProxyKey, redactProxyText } from '../proxy/redact.js';
 import { runValidation } from './runner.js';
-import type { ProgressCallback, Timeouts, ValidatorOptions, ValidatorOptionsOverrides } from './types.js';
+import type { ProgressCallback, ProxyResult, Timeouts, ValidatorOptions, ValidatorOptionsOverrides } from './types.js';
 
 const logger = createLogger('validator');
 
@@ -66,7 +66,12 @@ export function buildOptionsFromConfig(config: ValidationConfigFragment, overrid
     tlsPort: clampInt(overrides.tlsPort ?? config.validationTlsPort, 1, 65535, 443),
   };
 }
-export async function validateFile(filePath: string, opts: ValidatorOptions, onProgress?: ProgressCallback, abortSignal?: AbortSignal) {
+export async function validateFile(
+  filePath: string,
+  opts: ValidatorOptions,
+  onProgress?: ProgressCallback,
+  abortSignal?: AbortSignal,
+): Promise<ValidationFileResult> {
   if (!fs.existsSync(filePath)) throw new Error(`File not found: ${filePath}`);
   const stat = fs.statSync(filePath);
   if (stat.size > 10 * 1024 * 1024) throw new Error('File too large');
@@ -86,6 +91,36 @@ export async function validateFile(filePath: string, opts: ValidatorOptions, onP
     invalid: result.invalid,
     results: result.results,
   };
+}
+
+export interface ValidationFileResult {
+  total: number;
+  valid: string[];
+  invalid: { proxy: string; reason: string }[];
+  results: ProxyResult[];
+}
+
+export async function writeValidatorOutputs(result: ValidationFileResult, output: string, jsonOutput: string) {
+  if (output) {
+    await atomicRewrite(output, (content) => replaceValidatedProxies(content, result.valid));
+    console.log(`Saved to ${output}`);
+  }
+
+  if (jsonOutput) {
+    const reasons: Record<string, number> = {};
+    for (const inv of result.invalid) {
+      reasons[inv.reason] = (reasons[inv.reason] || 0) + 1;
+    }
+    const json = {
+      total: result.total,
+      valid: result.valid.length,
+      invalid: result.invalid.length,
+      validProxies: result.valid,
+      invalidProxies: result.invalid.map((i) => ({ proxy: i.proxy, reason: i.reason })),
+      reasons,
+    };
+    await atomicRewrite(jsonOutput, () => JSON.stringify(json, null, 2));
+  }
 }
 
 export async function cliMain() {
@@ -265,26 +300,7 @@ Examples:
 
   console.log(`\nTotal: ${result.valid.length} valid, ${result.invalid.length} invalid of ${result.total}`);
 
-  if (output && result.valid.length) {
-    await atomicRewrite(output, (content) => replaceValidatedProxies(content, result.valid));
-    console.log(`Saved to ${output}`);
-  }
-
-  if (jsonOutput) {
-    const reasons: Record<string, number> = {};
-    for (const inv of result.invalid) {
-      reasons[inv.reason] = (reasons[inv.reason] || 0) + 1;
-    }
-    const json = {
-      total: result.total,
-      valid: result.valid.length,
-      invalid: result.invalid.length,
-      validProxies: result.valid,
-      invalidProxies: result.invalid.map((i) => ({ proxy: i.proxy, reason: i.reason })),
-      reasons,
-    };
-    fs.writeFileSync(jsonOutput, JSON.stringify(json, null, 2));
-  }
+  await writeValidatorOutputs(result, output, jsonOutput);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

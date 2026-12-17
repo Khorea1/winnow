@@ -61,6 +61,7 @@ export async function handleProxyRoute(req: IncomingMessage, res: ServerResponse
     let removedFromFile = false;
     if (fs.existsSync(proxyFile)) {
       await atomicRewrite(proxyFile, (content) => {
+        removedFromFile = false;
         const kept = content.split('\n').filter((line) => {
           const parsed = parseLine(line);
           if (!parsed) return true; // keep comments/blank/unparsable lines untouched
