@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import Database from 'better-sqlite3';
 import { DEFAULTS } from '../config/index.js';
 import { respondJson } from '../dashboard/http.js';
@@ -67,6 +67,33 @@ test('dashboard routes retain auth, SSE, config, stats, validation and atomic pr
     assert.equal(update.status, 200);
     assert.equal(((await update.json()) as { retries: number }).retries, 2);
     assert.equal(config.current.port, DEFAULTS.port);
+
+    const configPath = path.join(temp, 'config.json');
+    const previousConfig = process.env.WINNOW_CONFIG;
+    process.env.WINNOW_CONFIG = configPath;
+    try {
+      fs.writeFileSync(configPath, '{broken');
+      const corrupt = await fetch(`${base}/api/config`, { method: 'POST', body: '{"retries":4}' });
+      assert.notEqual(corrupt.status, 200);
+      assert.equal(config.current.retries, 2);
+      assert.equal(fs.readFileSync(configPath, 'utf8'), '{broken');
+
+      fs.writeFileSync(configPath, '{"retries":2}');
+      const rename = mock.method(fs, 'renameSync', () => {
+        throw Object.assign(new Error('write denied'), { code: 'EACCES' });
+      });
+      try {
+        const failed = await fetch(`${base}/api/config`, { method: 'POST', body: '{"retries":4}' });
+        assert.notEqual(failed.status, 200);
+        assert.equal(config.current.retries, 2);
+        assert.equal(fs.readFileSync(configPath, 'utf8'), '{"retries":2}');
+      } finally {
+        rename.mock.restore();
+      }
+    } finally {
+      if (previousConfig === undefined) delete process.env.WINNOW_CONFIG;
+      else process.env.WINNOW_CONFIG = previousConfig;
+    }
 
     health.set(raw, blankEntry());
     const stats = (await (await fetch(`${base}/__stats`)).json()) as { total: number; alive: number; top: { proxy: string }[] };
