@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { isIP } from 'node:net';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { atomicRewrite } from '../atomicRewrite.js';
@@ -123,37 +124,144 @@ export async function writeValidatorOutputs(result: ValidationFileResult, output
   }
 }
 
-export async function cliMain() {
-  const args = process.argv.slice(2);
+export function parseValidatorArgs(args: string[]) {
   let proxyFile = '';
+  let positional = '';
   let output = '';
   let jsonOutput = '';
-  // Overrides start undefined so unset flags fall through to config.json / built-in defaults
-  // (see buildOptionsFromConfig), instead of silently clobbering them with hardcoded values.
+  let help = false;
+  let positionalOnly = false;
   const overrides: ValidatorOptionsOverrides = {};
-
-  const nextArg = (i: number, flag: string): string => {
-    const v = args[i + 1];
-    if (v === undefined) {
-      logger.error({}, `missing value for ${flag}`);
-      throw new Error(`missing value for ${flag}`);
-    }
-    return v;
+  const valueFlags: Record<string, string> = {
+    '-f': 'file',
+    '--file': 'file',
+    '-t': 'threads',
+    '--threads': 'threads',
+    '-o': 'output',
+    '--output': 'output',
+    '-j': 'json',
+    '--json': 'json',
+    '--json-output': 'json',
+    '-m': 'mode',
+    '--mode': 'mode',
+    '-b': 'baseUrl',
+    '--base-url': 'baseUrl',
+    '--timeout': 'maxLatency',
+    '--max-latency': 'maxLatency',
+    '--connect-timeout': 'connectTimeout',
+    '--ttfb-ratio': 'ttfbRatio',
+    '--max-gap': 'maxGap',
+    '--tls-host': 'tlsHost',
+    '--tls-port': 'tlsPort',
+    '-T': 'throttle',
+    '--throttle': 'throttle',
   };
-  const nextInt = (i: number, flag: string): number => {
-    const n = parseInt(nextArg(i, flag), 10);
-    if (!Number.isFinite(n)) {
-      logger.error({}, `invalid number for ${flag}`);
-      throw new Error(`invalid number for ${flag}`);
-    }
-    return n;
+  const booleanFlags: Record<string, [keyof ValidatorOptionsOverrides, boolean]> = {
+    '-i': ['insecure', true],
+    '--insecure': ['insecure', true],
+    '--no-insecure': ['insecure', false],
+    '-s': ['strictTLS', true],
+    '--strict-tls': ['strictTLS', true],
+    '--no-strict-tls': ['strictTLS', false],
+    '-a': ['anonCheck', true],
+    '--anon-check': ['anonCheck', true],
+    '--no-anon-check': ['anonCheck', false],
+  };
+  const ranges: Record<string, [number, number]> = {
+    threads: [1, 200],
+    maxLatency: [500, 30000],
+    connectTimeout: [1, 30],
+    ttfbRatio: [1, 100],
+    maxGap: [0, 60000],
+    tlsPort: [1, 65535],
+    throttle: [0, 5000],
   };
 
   for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    if (a === undefined) continue;
-    if (a === '-h' || a === '--help' || a === '--ajuda') {
-      console.log(`
+    const arg = args[i];
+    if (arg === undefined) continue;
+    if (!positionalOnly && arg === '--') {
+      positionalOnly = true;
+      continue;
+    }
+    if (positionalOnly || !arg.startsWith('-')) {
+      if (positional) throw new Error('duplicate positional proxy file');
+      positional = arg;
+      continue;
+    }
+    const equal = arg.indexOf('=');
+    const flag = equal < 0 ? arg : arg.slice(0, equal);
+    const inline = equal < 0 ? undefined : arg.slice(equal + 1);
+    if (flag === '-h' || flag === '--help' || flag === '--ajuda') {
+      if (inline !== undefined) throw new Error(`${flag} does not accept a value`);
+      help = true;
+      continue;
+    }
+    const booleanFlag = booleanFlags[flag];
+    if (booleanFlag) {
+      if (inline !== undefined) throw new Error(`${flag} does not accept a value`);
+      const [key, value] = booleanFlag;
+      Object.assign(overrides, { [key]: value });
+      continue;
+    }
+    const key = valueFlags[flag];
+    if (!key) throw new Error(`unknown option: ${flag}`);
+    const value = inline === undefined ? args[++i] : inline;
+    if (!value || (inline === undefined && value.startsWith('-'))) throw new Error(`missing or invalid value for ${flag}`);
+    const range = ranges[key];
+    if (range) {
+      const number = Number(value);
+      if (!/^-?\d+$/.test(value) || !Number.isSafeInteger(number) || number < range[0] || number > range[1]) {
+        throw new Error(`${flag} must be an integer between ${range[0]} and ${range[1]}`);
+      }
+      Object.assign(overrides, { [key]: number });
+    } else if (key === 'file') {
+      proxyFile = value;
+    } else if (key === 'output') {
+      output = value;
+    } else if (key === 'json') {
+      jsonOutput = value;
+    } else if (key === 'mode') {
+      if (!['quick', 'standard', 'strict', 'tcp-only', 'stream'].includes(value)) throw new Error(`invalid mode: ${value}`);
+      overrides.mode = value as ValidatorOptions['mode'];
+    } else if (key === 'baseUrl') {
+      let url: URL;
+      try {
+        url = new URL(value);
+      } catch {
+        throw new Error('invalid --base-url: expected an HTTP or HTTPS URL');
+      }
+      if (
+        !['http:', 'https:'].includes(url.protocol) ||
+        url.username ||
+        url.password ||
+        [...value].some((ch) => ch <= ' ' || ch.charCodeAt(0) === 127 || ch === '?' || ch === '#') ||
+        /^https?:\/\/[^/]*@/i.test(value)
+      ) {
+        throw new Error('invalid --base-url: use HTTP or HTTPS without credentials, query, or fragment');
+      }
+      overrides.baseUrl = value.replace(/\/+$/, '');
+    } else if (key === 'tlsHost') {
+      const host = value.startsWith('[') && value.endsWith(']') ? value.slice(1, -1) : value;
+      const ip = isIP(host);
+      if (
+        (value.startsWith('[') && ip !== 6) ||
+        (!ip && !/^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.?$/.test(host))
+      ) {
+        throw new Error('invalid --tls-host: expected a hostname or IP address without a port');
+      }
+      overrides.tlsHost = host;
+    }
+  }
+  if (proxyFile && positional) throw new Error('use either --file or a positional proxy file, not both');
+  proxyFile ||= positional;
+  return { proxyFile, output, jsonOutput, overrides, help };
+}
+
+export async function cliMain() {
+  const { proxyFile, output, jsonOutput, overrides, help } = parseValidatorArgs(process.argv.slice(2));
+  if (help) {
+    console.log(`
 Usage: validator [options] [<proxy-file>]
 
 Options:
@@ -180,109 +288,17 @@ Options:
   --help                Show this help message
 
 Unset options fall back to config.json, then to built-in defaults.
+Exit code 1 means validation failed for every proxy, or an error occurred.
+Exit code 0 means at least one proxy is valid, or the input is empty.
 
 Examples:
   node dist/validator/index.js proxies.txt
   node dist/validator/index.js --file proxies.txt --mode strict --json results.json
 `);
-      process.exit(0);
-    }
-    if (a === '-f' || a === '--file') {
-      proxyFile = nextArg(i, a);
-      i++;
-      continue;
-    }
-    if (a === '-t' || a === '--threads') {
-      overrides.threads = nextInt(i, a);
-      i++;
-      continue;
-    }
-    if (a === '-o' || a === '--output') {
-      output = nextArg(i, a);
-      i++;
-      continue;
-    }
-    if (a === '--json' || a === '-j' || a === '--json-output') {
-      jsonOutput = nextArg(i, a);
-      i++;
-      continue;
-    }
-    if (a === '-m' || a === '--mode') {
-      overrides.mode = nextArg(i, a) as ValidatorOptions['mode'];
-      i++;
-      continue;
-    }
-    if (a === '-b' || a === '--base-url') {
-      overrides.baseUrl = nextArg(i, a);
-      i++;
-      continue;
-    }
-    if (a === '--timeout' || a === '--max-latency') {
-      overrides.maxLatency = nextInt(i, a);
-      i++;
-      continue;
-    }
-    if (a === '--connect-timeout') {
-      overrides.connectTimeout = nextInt(i, a);
-      i++;
-      continue;
-    }
-    if (a === '--ttfb-ratio') {
-      overrides.ttfbRatio = nextInt(i, a);
-      i++;
-      continue;
-    }
-    if (a === '--max-gap') {
-      overrides.maxGap = nextInt(i, a);
-      i++;
-      continue;
-    }
-    if (a === '--tls-host') {
-      overrides.tlsHost = nextArg(i, a);
-      i++;
-      continue;
-    }
-    if (a === '--tls-port') {
-      overrides.tlsPort = nextInt(i, a);
-      i++;
-      continue;
-    }
-    if (a === '--insecure' || a === '-i') {
-      overrides.insecure = true;
-      continue;
-    }
-    if (a === '--no-insecure') {
-      overrides.insecure = false;
-      continue;
-    }
-    if (a === '--strict-tls' || a === '-s') {
-      overrides.strictTLS = true;
-      continue;
-    }
-    if (a === '--no-strict-tls') {
-      overrides.strictTLS = false;
-      continue;
-    }
-    if (a === '--anon-check' || a === '-a') {
-      overrides.anonCheck = true;
-      continue;
-    }
-    if (a === '--no-anon-check') {
-      overrides.anonCheck = false;
-      continue;
-    }
-    if (a === '--throttle' || a === '-T') {
-      overrides.throttle = nextInt(i, a);
-      i++;
-      continue;
-    }
-    if (!a.startsWith('-')) {
-      proxyFile = a;
-    }
+    process.exitCode = 0;
+    return;
   }
-
   if (!proxyFile) {
-    logger.error({}, 'usage: validator <file> [--threads 20] [--mode quick|standard|strict|tcp-only|stream] [--json out.json]');
     throw new Error('usage: validator <file> [--threads 20] [--mode quick|standard|strict|tcp-only|stream] [--json out.json]');
   }
 
@@ -301,6 +317,7 @@ Examples:
   console.log(`\nTotal: ${result.valid.length} valid, ${result.invalid.length} invalid of ${result.total}`);
 
   await writeValidatorOutputs(result, output, jsonOutput);
+  process.exitCode = result.total > 0 && result.valid.length === 0 ? 1 : 0;
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

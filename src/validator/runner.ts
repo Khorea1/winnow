@@ -213,10 +213,15 @@ export async function runValidation(
   // Flat worker pool: each worker pulls from a shared queue
   const queue = proxyList;
   let idx = 0;
-  let workerCount = Math.min(opts.threads, queue.length);
-  if (workerCount < 1) {
-    logger.warn({}, 'thread count is 0, defaulting to 1');
-    workerCount = 1;
+  const threads = Number.isFinite(opts.threads) ? Math.max(1, Math.min(200, Math.floor(opts.threads))) : 1;
+  const workerCount = Math.min(threads, queue.length);
+
+  function reportProgress(result: ProxyResult) {
+    try {
+      onProgress?.(result, { total, done, valid: valid.length, invalid: invalid.length });
+    } catch (error) {
+      logger.warn({ error: redactProxyText(error instanceof Error ? error.message : String(error)) }, 'validation progress callback failed');
+    }
   }
 
   async function worker() {
@@ -250,7 +255,7 @@ export async function runValidation(
           if (res.valid) valid.push(res.proxy);
           else invalid.push({ proxy: res.proxy, reason: res.error || 'error' });
           done++;
-          onProgress?.(res, { total, done, valid: valid.length, invalid: invalid.length });
+          reportProgress(res);
           logger.debug(
             {
               proxy: displayResult.proxy,
@@ -270,7 +275,7 @@ export async function runValidation(
           results.push({ ...r, proxy: publicProxyKey(proxy), error: redactProxyText(errMsg) });
           invalid.push({ proxy, reason: errMsg });
           done++;
-          onProgress?.(r, { total, done, valid: valid.length, invalid: invalid.length });
+          reportProgress(r);
           logger.debug(
             {
               proxy: publicProxyKey(proxy),
