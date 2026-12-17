@@ -157,6 +157,49 @@ function ensureString(value: unknown, def: string, validate?: (s: string) => boo
   const s = value.trim();
   return validate && !validate(s) ? def : s;
 }
+const HOSTNAME = /^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.?$/;
+
+export function sanitizeValidationTlsHost(value: unknown): string | null {
+  if (typeof value !== 'string' || [...value].some((ch) => ch <= ' ' || ch.charCodeAt(0) === 127 || ch === '%')) return null;
+  const bracketed = value.startsWith('[') && value.endsWith(']');
+  const host = bracketed ? value.slice(1, -1) : value;
+  const ip = net.isIP(host);
+  if ((bracketed && ip !== 6) || (!ip && (!HOSTNAME.test(host) || /^[\d.]+$/.test(host)))) return null;
+  if (isBlockedTarget(host) || isBlockedTarget(host.replace(/\.$/, ''))) return null;
+  return host;
+}
+
+export function sanitizeValidationBaseUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || [...value].some((ch) => ch <= ' ' || ch.charCodeAt(0) === 127 || ch === '?' || ch === '#') || !/^https?:\/\//i.test(value))
+    return null;
+  try {
+    const url = new URL(value);
+    if (url.username || url.password || /^https?:\/\/[^/]*@/i.test(value) || !sanitizeValidationTlsHost(url.hostname)) return null;
+    return value.replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeTarget(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const match = /^(\[[^\]]+\]|[^:[\]]+)(?::(\d+))?$/.exec(value);
+  if (!match) return null;
+  const rawHost = match[1];
+  if (!rawHost) return null;
+  const host = sanitizeValidationTlsHost(rawHost);
+  if (!host || (rawHost.startsWith('[') && !net.isIPv6(host))) return null;
+  const port = match[2] === undefined ? 443 : Number(match[2]);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return canonicalTargetKey(host, port);
+}
+
+function persistedConfig(config: RotatorConfig): RotatorConfig {
+  const relative = path.relative(resolveDataDir(), config.proxyFile);
+  const proxyFile = relative && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative) ? relative : config.proxyFile;
+  return { ...config, proxyFile };
+}
+
 const VALID_MODES = new Set(['quick', 'standard', 'strict', 'stream', 'tcp-only']);
 function ensureBool(value: unknown, def: boolean): boolean {
   // Only a real boolean counts: "false" (string) from JSON/API must not
@@ -169,21 +212,15 @@ function ensureMode(value: unknown, def: 'quick' | 'standard' | 'strict' | 'stre
 }
 
 function sanitize(cfg: Record<string, unknown>): RotatorConfig {
-  const c = { ...DEFAULTS, ...cfg } as RotatorConfig;
+  const c = { ...DEFAULTS };
+  for (const key of Object.keys(DEFAULTS) as (keyof RotatorConfig)[]) {
+    if (Object.hasOwn(cfg, key)) Object.assign(c, { [key]: cfg[key] });
+  }
   c.port = clampInt(c.port, 1, 65535, DEFAULTS.port);
   c.retries = clampInt(c.retries, 1, 20, DEFAULTS.retries);
   c.maxErrors = clampInt(c.maxErrors, 0, 100, DEFAULTS.maxErrors);
   c.timeout = clampNum(c.timeout, 500, 60000, DEFAULTS.timeout);
-  c.validationBaseUrl = ensureString(c.validationBaseUrl, DEFAULTS.validationBaseUrl, (s) => {
-    try {
-      const u = new URL(s);
-      const host = u.hostname.replace(/^\[(.+)\]$/, '$1');
-      if (isBlockedTarget(host)) return false;
-      return true;
-    } catch {
-      return false;
-    }
-  });
+  c.validationBaseUrl = sanitizeValidationBaseUrl(c.validationBaseUrl) ?? DEFAULTS.validationBaseUrl;
   c.validationMaxLatency = clampInt(c.validationMaxLatency, 500, 30000, DEFAULTS.validationMaxLatency);
   c.validationConnectTimeout = clampInt(c.validationConnectTimeout, 1, 30, DEFAULTS.validationConnectTimeout);
   c.validationThrottle = clampInt(c.validationThrottle, 0, 5000, DEFAULTS.validationThrottle);
@@ -191,15 +228,13 @@ function sanitize(cfg: Record<string, unknown>): RotatorConfig {
   c.validationMode = ensureMode(c.validationMode, DEFAULTS.validationMode);
   c.validationTtfbRatio = clampInt(c.validationTtfbRatio, 1, 100, DEFAULTS.validationTtfbRatio);
   c.validationMaxGap = clampInt(c.validationMaxGap, 0, 60000, DEFAULTS.validationMaxGap);
-  c.validationTlsHost = ensureString(c.validationTlsHost, DEFAULTS.validationTlsHost, (s) => {
-    return !isBlockedTarget(s.replace(/^\[(.+)\]$/, '$1'));
-  });
+  c.validationTlsHost = sanitizeValidationTlsHost(c.validationTlsHost) ?? DEFAULTS.validationTlsHost;
   c.validationTlsPort = clampInt(c.validationTlsPort, 1, 65535, DEFAULTS.validationTlsPort);
   c.maxFatalErrors = clampInt(c.maxFatalErrors, 1, 100, DEFAULTS.maxFatalErrors);
   c.fatalBanMs = clampNum(c.fatalBanMs, 1000, 7 * 24 * 60 * 60 * 1000, DEFAULTS.fatalBanMs);
   c.banBaseMs = clampNum(c.banBaseMs, 1000, 60 * 60 * 1000, DEFAULTS.banBaseMs);
   c.banMultiplier = clampNum(c.banMultiplier, 1, 10, DEFAULTS.banMultiplier);
-  c.banMaxMs = clampNum(c.banMaxMs, Math.max(1000, c.banBaseMs), 24 * 60 * 60 * 1000, DEFAULTS.banMaxMs);
+  c.banMaxMs = clampNum(c.banMaxMs, 1000, 24 * 60 * 60 * 1000, DEFAULTS.banMaxMs);
   if (c.banMaxMs < c.banBaseMs) {
     logger.warn({ banMaxMs: c.banMaxMs, banBaseMs: c.banBaseMs }, 'banMaxMs < banBaseMs, adjusting banMaxMs to banBaseMs');
     c.banMaxMs = c.banBaseMs;
@@ -209,55 +244,23 @@ function sanitize(cfg: Record<string, unknown>): RotatorConfig {
   c.validationStrictTLS = ensureBool(c.validationStrictTLS, DEFAULTS.validationStrictTLS);
   c.validationPrune = ensureBool(c.validationPrune, DEFAULTS.validationPrune);
   c.validationAnonCheck = ensureBool(c.validationAnonCheck, DEFAULTS.validationAnonCheck);
-  const trimmedTargets = Array.isArray(c.targets)
-    ? c.targets
-        .filter((t): t is string => typeof t === 'string')
-        .map((t: string) => t.trim())
-        .filter(Boolean)
-        .map((t) => {
-          // SSRF check with bracket-aware host:port parsing
-          let host: string;
-          let port: number | undefined;
-          if (t.startsWith('[')) {
-            const closeBracket = t.indexOf(']');
-            if (closeBracket !== -1) {
-              host = t.slice(0, closeBracket + 1);
-              const afterBracket = t.slice(closeBracket + 1);
-              if (afterBracket.startsWith(':')) {
-                port = parseInt(afterBracket.slice(1), 10);
-              }
-            } else {
-              host = t;
-            }
-          } else {
-            const lastColon = t.lastIndexOf(':');
-            if (lastColon === -1) {
-              host = t;
-            } else {
-              const candidatePort = parseInt(t.slice(lastColon + 1), 10);
-              if (Number.isFinite(candidatePort) && candidatePort > 0 && candidatePort <= 65535) {
-                host = t.slice(0, lastColon);
-                port = candidatePort;
-              } else {
-                host = t;
-              }
-            }
-          }
-          const strippedHost = host.replace(/^\[(.+)\]$/, '$1');
-          if (isBlockedTarget(strippedHost)) {
-            logger.warn({ target: t }, 'target blocked by SSRF, removing');
-            return null;
-          }
-          // Shared canonical form: tracked targets must match the keys the
-          // proxy path produces, or per-target health never applies.
-          return canonicalTargetKey(strippedHost, port ?? 443);
-        })
-        .filter((t): t is string => t !== null)
-    : [];
-  c.targets = trimmedTargets.length ? trimmedTargets : DEFAULTS.targets;
+  if (Array.isArray(c.targets)) {
+    const targets = new Set<string>();
+    for (const value of c.targets) {
+      const target = sanitizeTarget(value);
+      if (!target) {
+        logger.warn({ target: value }, 'invalid or blocked target, removing');
+      } else if (targets.size < 50) {
+        targets.add(target);
+      }
+    }
+    c.targets = [...targets];
+  } else {
+    c.targets = DEFAULTS.targets;
+  }
   c.upstreamIdleTimeout = clampNum(c.upstreamIdleTimeout, 0, 120000, DEFAULTS.upstreamIdleTimeout);
   c.healthCheckInterval =
-    c.healthCheckInterval === false
+    c.healthCheckInterval === false || c.healthCheckInterval === 0
       ? false
       : (clampNum(c.healthCheckInterval as number, 1000, 300000, DEFAULTS.healthCheckInterval as number) as number | false);
   c.healthCheckCount = clampInt(c.healthCheckCount, 1, 200, DEFAULTS.healthCheckCount);
@@ -292,7 +295,7 @@ export function loadConfig(): RotatorConfig {
       try {
         if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
       } catch {}
-      fs.writeFileSync(configPath, `${JSON.stringify(sanitize({ ...DEFAULTS }), null, 2)}\n`);
+      fs.writeFileSync(configPath, `${JSON.stringify(persistedConfig(sanitize({ ...DEFAULTS })), null, 2)}\n`);
     }
   } catch (e: unknown) {
     if (e instanceof SyntaxError) {
@@ -311,18 +314,18 @@ export function loadConfig(): RotatorConfig {
   }
   if (process.env.PORT?.trim()) {
     const port = Number(process.env.PORT.trim());
-    if (Number.isFinite(port) && port >= 1 && port <= 65535) {
+    if (/^\d+$/.test(process.env.PORT?.trim() ?? '') && Number.isInteger(port) && port >= 1 && port <= 65535) {
       cfg.port = port;
     } else {
-      logger.warn({ port: process.env.PORT }, 'Invalid PORT env value, using default');
+      logger.warn({ port: process.env.PORT }, 'Invalid PORT env value, keeping previous value');
     }
   }
   if (process.env.WINNOW_PORT?.trim()) {
     const port = Number(process.env.WINNOW_PORT.trim());
-    if (Number.isFinite(port) && port >= 1 && port <= 65535) {
+    if (/^\d+$/.test(process.env.WINNOW_PORT.trim()) && Number.isInteger(port) && port >= 1 && port <= 65535) {
       cfg.port = port;
     } else {
-      logger.warn({ port: process.env.WINNOW_PORT }, 'Invalid WINNOW_PORT env value, using default');
+      logger.warn({ port: process.env.WINNOW_PORT }, 'Invalid WINNOW_PORT env value, keeping previous value');
     }
   }
   return sanitize(cfg);
@@ -365,7 +368,7 @@ export function updateConfig(patch: Partial<RotatorConfig>, currentRuntime?: Par
     created = true;
     try {
       fs.fchmodSync(fd, mode);
-      fs.writeFileSync(fd, `${JSON.stringify(sanitized, null, 2)}\n`, 'utf8');
+      fs.writeFileSync(fd, `${JSON.stringify(persistedConfig(sanitized), null, 2)}\n`, 'utf8');
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
