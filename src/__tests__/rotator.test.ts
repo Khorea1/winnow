@@ -17,6 +17,9 @@ describe('pickMany', () => {
     db.exec(
       `CREATE TABLE proxy_health (proxy TEXT NOT NULL, target TEXT NOT NULL DEFAULT '*', errors INTEGER NOT NULL DEFAULT 0, successes INTEGER NOT NULL DEFAULT 0, latency INTEGER NOT NULL DEFAULT 9999, banned_until INTEGER NOT NULL DEFAULT 0, last_ok INTEGER NOT NULL DEFAULT 0, fatal_errors INTEGER NOT NULL DEFAULT 0, frozen_until INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (proxy, target))`,
     );
+    db.exec(
+      `CREATE TABLE validation_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, started INTEGER NOT NULL, finished INTEGER, total INTEGER NOT NULL DEFAULT 0, passed INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, exit_code INTEGER)`,
+    );
     const health = new HealthStore(db, { pruneAfterMs: 60000, fatalBanMs: 300000 });
     try {
       for (const [i, proxy] of proxies.entries()) health.set(proxy.raw, { ...blankEntry(), latency: 100 + i * 100 });

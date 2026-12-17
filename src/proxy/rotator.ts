@@ -67,7 +67,7 @@ export function pickMany(
   const alive = proxies.filter((p) => health.isAlive(p.raw, forTarget, maxErrors));
   const shuffle = (items: ParsedProxy[]) => {
     for (let i = items.length - 1; i > 0; i--) {
-      const j = Math.floor(random() * (i + 1));
+      const j = Math.min(i, Math.floor(random() * (i + 1)));
       [items[i], items[j]] = [items[j]!, items[i]!];
     }
   };
@@ -80,7 +80,7 @@ export function pickMany(
   const explore = poolSize >= 2 ? (exploreSlots > 0 ? Math.min(Math.floor(exploreSlots), poolSize - 1) : random() < epsilon ? 1 : 0) : 0;
   const exploit = poolSize - explore;
   for (let i = exploit; i < poolSize; i++) {
-    const j = i + Math.floor(random() * (alive.length - i));
+    const j = Math.min(alive.length - 1, i + Math.floor(random() * (alive.length - i)));
     [alive[i], alive[j]] = [alive[j]!, alive[i]!];
   }
   const selected = alive.slice(0, poolSize);
