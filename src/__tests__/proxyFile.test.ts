@@ -50,10 +50,7 @@ describe('proxy file transforms', () => {
           atomicRewrite(file, (content) => appendUniqueProxies(content, ['http://added-b:80']).content),
           atomicRewrite(file, (content) => appendUniqueProxies(content, ['http://added-c:80']).content),
         ]);
-        assert.equal(
-          await fs.readFile(file, 'utf8'),
-          '# pool\nhttp://added-a:80\nhttp://added-b:80\nhttp://added-c:80\n',
-        );
+        assert.equal(await fs.readFile(file, 'utf8'), '# pool\nhttp://added-a:80\nhttp://added-b:80\nhttp://added-c:80\n');
       }
       assert.deepEqual(await fs.readdir(dir), ['proxies.txt']);
     } finally {
