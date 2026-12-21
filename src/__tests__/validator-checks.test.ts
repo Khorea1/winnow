@@ -131,6 +131,24 @@ describe('streamingCheck chunk counting', () => {
     }
   });
 
+  it('rejects headers over the size limit even when the terminator crosses it', async () => {
+    const fx = await fixture((sock) => {
+      sock.once('data', async () => {
+        // First block stays under 65,536 bytes; the block carrying the
+        // terminator pushes the header block past the limit.
+        sock.write(`HTTP/1.1 200 OK\r\nX-Pad: ${'a'.repeat(60_000)}`);
+        await new Promise((r) => setTimeout(r, 20));
+        sock.write(`${'a'.repeat(10_000)}\r\nContent-Length: 2\r\n\r\nok`);
+        sock.end();
+      });
+    });
+    try {
+      await assert.rejects(streamingCheck(fx.proxyRaw, 'http://example.com/stream/5', streamOpts), /response headers too large/);
+    } finally {
+      await fx.close();
+    }
+  });
+
   it('rejects non-200 as soon as headers arrive, without waiting for close', async () => {
     const fx = await fixture((sock) => {
       sock.once('data', () => sock.write('HTTP/1.1 500 Internal Server Error\r\nContent-Length: 2\r\n\r\nno'));
