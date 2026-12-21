@@ -210,6 +210,10 @@ export async function streamingCheck(
           if (headerBuf.length > 65536) finish(new Error('response headers too large'));
           return;
         }
+        if (idx > 65536) {
+          finish(new Error('response headers too large'));
+          return;
+        }
         const headerText = headerBuf.slice(0, idx);
         const firstLine = headerText.split('\r\n')[0] || '';
         status = parseInt(firstLine.split(' ')[1] || '0', 10);

@@ -41,6 +41,20 @@ describe('proxy file transforms', () => {
         atomicRewrite(file, (content) => appendUniqueProxies(content, ['http://added-b:80']).content),
       ]);
       assert.equal(await fs.readFile(file, 'utf8'), '# pool\nhttp://added-a:80\nhttp://added-b:80\n');
+      // Call order must be the serialization order, every time: queue
+      // registration cannot wait on an awaited path resolution.
+      for (let i = 0; i < 30; i++) {
+        await fs.writeFile(file, '# pool\n', 'utf8');
+        await Promise.all([
+          atomicRewrite(file, (content) => appendUniqueProxies(content, ['http://added-a:80']).content),
+          atomicRewrite(file, (content) => appendUniqueProxies(content, ['http://added-b:80']).content),
+          atomicRewrite(file, (content) => appendUniqueProxies(content, ['http://added-c:80']).content),
+        ]);
+        assert.equal(
+          await fs.readFile(file, 'utf8'),
+          '# pool\nhttp://added-a:80\nhttp://added-b:80\nhttp://added-c:80\n',
+        );
+      }
       assert.deepEqual(await fs.readdir(dir), ['proxies.txt']);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });

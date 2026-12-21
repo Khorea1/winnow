@@ -16,32 +16,37 @@ const pendingByPath = new Map<string, Promise<void>>();
  */
 export async function atomicRewrite(filePath: string, transform: Transform): Promise<string | null> {
   const resolvedPath = path.resolve(filePath);
-  let targetPath: string;
-  try {
-    targetPath = await realpath(resolvedPath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    try {
-      if ((await lstat(resolvedPath)).isSymbolicLink()) throw new Error(`Cannot rewrite dangling symlink: ${resolvedPath}`);
-    } catch (lstatError) {
-      if ((lstatError as NodeJS.ErrnoException).code !== 'ENOENT') throw lstatError;
-    }
-    targetPath = resolvedPath;
-  }
-  const previous = pendingByPath.get(targetPath) ?? Promise.resolve();
+  // Register in the queue synchronously, before any await: callers that
+  // start together must serialize in call order, not in the order their
+  // path resolutions happen to complete. Symlink aliases of one target use
+  // separate queues, but rewrite() rechecks file identity before renaming,
+  // so a concurrent alias write is retried against the latest contents.
+  const previous = pendingByPath.get(resolvedPath) ?? Promise.resolve();
   let release!: () => void;
   const current = new Promise<void>((resolve) => {
     release = resolve;
   });
   const tail = previous.then(() => current);
-  pendingByPath.set(targetPath, tail);
+  pendingByPath.set(resolvedPath, tail);
 
   await previous;
   try {
+    let targetPath: string;
+    try {
+      targetPath = await realpath(resolvedPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      try {
+        if ((await lstat(resolvedPath)).isSymbolicLink()) throw new Error(`Cannot rewrite dangling symlink: ${resolvedPath}`);
+      } catch (lstatError) {
+        if ((lstatError as NodeJS.ErrnoException).code !== 'ENOENT') throw lstatError;
+      }
+      targetPath = resolvedPath;
+    }
     return await rewrite(targetPath, transform);
   } finally {
     release();
-    if (pendingByPath.get(targetPath) === tail) pendingByPath.delete(targetPath);
+    if (pendingByPath.get(resolvedPath) === tail) pendingByPath.delete(resolvedPath);
   }
 }
 
