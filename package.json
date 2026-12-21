@@ -28,7 +28,7 @@
     "better-sqlite3": "^13.2.0"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.10",
+    "@biomejs/biome": "^2.6.11",
     "@stryker-mutator/core": "^10.1.1",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^26.6.12",
