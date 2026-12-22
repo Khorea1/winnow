@@ -18,6 +18,7 @@ docs/
 # Local working memory and Worktrunk checkouts: never repository content
 .dev/
 .worktrees/
+.omp/
 # Mutation testing output
 reports/
 .stryker-tmp/
