@@ -28,13 +28,13 @@
     "better-sqlite3": "^13.2.0"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.10",
-    "@stryker-mutator/core": "^10.1.1",
+    "@biomejs/biome": "^2.6.11",
+    "@stryker-mutator/core": "^10.2.0",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^26.6.12",
-    "lefthook": "^2.3.2",
-    "tsx": "^4.23.15",
-    "typescript": "^7.0.2"
+    "lefthook": "^2.3.3",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2"
   },
   "allowScripts": {
     "better-sqlite3@13.2.0": true,
