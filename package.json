@@ -40,5 +40,8 @@
     "better-sqlite3@13.2.0": true,
     "lefthook@2.3.3": true,
     "esbuild@0.28.2": true
+  },
+  "overrides": {
+    "minimatch": "^11.0.8"
   }
 }
