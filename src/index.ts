@@ -3,7 +3,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { isLoopbackHost, loadConfig, resolveBindHost, resolveDataDir } from './config/index.js';
+import { allowsOpenProxy, assertBindAllowed, isLoopbackHost, loadConfig, resolveBindHost, resolveDataDir } from './config/index.js';
 import { registerDashboard } from './dashboard/index.js';
 import { initDb, startIncrementalVacuum } from './db/index.js';
 import { EventLog } from './events.js';
@@ -82,6 +82,7 @@ if (cliConfig?.trim()) {
 
 // Load config (with CLI/Custom overrides)
 const bindHost = resolveBindHost();
+assertBindAllowed(bindHost);
 const config = loadConfig();
 
 // Apply CLI overrides to config (only when the flag was actually passed)
@@ -334,8 +335,8 @@ if (pidClaim === 'unavailable') logger.warn({ pidPath }, 'could not claim PID fi
 // Initial load
 load();
 // Start server — wrap in error handling for EADDRINUSE etc.
-if (!isLoopbackHost(bindHost) && !process.env.WINNOW_TOKEN && !process.env.DASHBOARD_TOKEN && !process.env.API_TOKEN) {
-  logger.warn({ host: bindHost }, 'WINNOW_HOST is non-loopback and WINNOW_TOKEN is unset: proxy and dashboard are open to the network');
+if (!isLoopbackHost(bindHost) && allowsOpenProxy()) {
+  logger.warn({ host: bindHost }, 'WINNOW_ALLOW_OPEN_PROXY is set: unauthenticated proxy is open on a non-loopback interface');
 }
 server.listen(config.port, bindHost, () => {
   logger.info(

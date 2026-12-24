@@ -12,10 +12,10 @@ import { applyServerTimeouts, createProxyServer, getProxyConnectionStats } from 
 /**
  * Hostname used as the target in tests. Not blocked by SSRF (not a private IP
  * literal, not localhost, not *.local/ *.internal). Stub DNS resolves it to a
- * documentation IP; the test upstream maps that pinned IP to 127.0.0.1.
+ * public IP; the test upstream maps that pinned IP to 127.0.0.1.
  */
 const TARGET_HOST = 'winnow-test-target';
-const TARGET_ADDRESS = '198.51.100.42';
+const TARGET_ADDRESS = '93.184.216.34';
 let dnsLookupMock: ReturnType<typeof mock.method>;
 let previousPrivateUpstreams: string | undefined;
 before(() => {

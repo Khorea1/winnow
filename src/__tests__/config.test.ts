@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it, mock } from 'node:test';
-import { DEFAULTS, isLoopbackHost, loadConfig, type RotatorConfig, resolveBindHost, updateConfig } from '../config/index.js';
+import { assertBindAllowed, DEFAULTS, isLoopbackHost, loadConfig, type RotatorConfig, resolveBindHost, updateConfig } from '../config/index.js';
 
 describe('bind host', () => {
   it('defaults to loopback and accepts trimmed overrides', () => {
@@ -17,6 +17,17 @@ describe('bind host', () => {
   it('rejects unsafe host values', () => {
     for (const host of ['foo bar', 'foo/bar', 'user@host']) {
       assert.throws(() => resolveBindHost({ WINNOW_HOST: host }), /WINNOW_HOST/);
+    }
+  });
+
+  it('fails closed on non-loopback bind without explicit open-proxy opt-in', () => {
+    for (const host of ['127.0.0.1', '::1', 'localhost']) assert.doesNotThrow(() => assertBindAllowed(host, {}));
+    for (const host of ['0.0.0.0', '::', '192.168.1.10', 'example.com']) {
+      assert.throws(() => assertBindAllowed(host, {}), /WINNOW_ALLOW_OPEN_PROXY/, host);
+      // A dashboard token never authenticates proxy traffic, so it is not an opt-in.
+      assert.throws(() => assertBindAllowed(host, { WINNOW_TOKEN: 'secret' }), /WINNOW_ALLOW_OPEN_PROXY/, host);
+      for (const value of ['1', 'TrUe', 'YES', ' yes ']) assert.doesNotThrow(() => assertBindAllowed(host, { WINNOW_ALLOW_OPEN_PROXY: value }));
+      for (const value of ['0', 'false', 'on', '']) assert.throws(() => assertBindAllowed(host, { WINNOW_ALLOW_OPEN_PROXY: value }), /WINNOW_ALLOW_OPEN_PROXY/);
     }
   });
 

@@ -27,7 +27,10 @@ services:
       # - ./scrapped.txt:/srv/data/scrapped.txt:ro
     environment:
       # Listen on container interfaces so the published port is reachable.
+      # The port is published on host loopback only; the open-proxy opt-in is
+      # required for the non-loopback container bind to start at all.
       - WINNOW_HOST=0.0.0.0
+      - WINNOW_ALLOW_OPEN_PROXY=1
       - WINNOW_DATA_DIR=/srv/data
       - WINNOW_CONFIG=/srv/data/config.json
       - WINNOW_PORT=${WINNOW_PORT:-8080}

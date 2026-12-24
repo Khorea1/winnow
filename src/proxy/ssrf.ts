@@ -65,6 +65,9 @@ export function isBlockedTarget(host: string): boolean {
     if (a === 192 && b === 168) return true; // RFC 1918 192.168/16
     if (a === 192 && b === 0 && Number(m[3]) === 0) return true;
     if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a >= 224 && a <= 239) return true; // multicast 224.0.0.0/4
+    if ((a === 192 && b === 0 && Number(m[3]) === 2) || (a === 198 && b === 51 && Number(m[3]) === 100) || (a === 203 && b === 0 && Number(m[3]) === 113))
+      return true; // documentation TEST-NET-1/2/3
     if (a >= 240 && a <= 255) return true;
   }
   // IPv6 checks
