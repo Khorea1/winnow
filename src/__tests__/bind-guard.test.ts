@@ -11,9 +11,15 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../
 function runServer(env: NodeJS.ProcessEnv): Promise<{ code: number | null; output: string }> {
   return new Promise((resolve, reject) => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'winnow-bind-guard-'));
+    // Isolate from the caller's environment: an inherited
+    // WINNOW_ALLOW_OPEN_PROXY (or config/token overrides) must not change
+    // what this test exercises.
+    const baseEnv = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => !key.startsWith('WINNOW_') && !['DASHBOARD_TOKEN', 'API_TOKEN', 'DATA_DIR', 'PORT'].includes(key)),
+    );
     const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts'], {
       cwd: repoRoot,
-      env: { ...process.env, WINNOW_DATA_DIR: dataDir, WINNOW_PORT: String(20000 + (process.pid % 20000)), ...env },
+      env: { ...baseEnv, WINNOW_DATA_DIR: dataDir, WINNOW_PORT: String(20000 + (process.pid % 20000)), ...env },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let output = '';
