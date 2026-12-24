@@ -7,7 +7,7 @@ import type { HealthStore } from '../health/index.js';
 import { dial, type ParsedProxy } from '../proxy/dial.js';
 import { tryWithRetry } from '../proxy/rotator.js';
 
-const PUBLIC_IP = '198.51.100.42';
+const PUBLIC_IP = '93.184.216.34';
 const TARGET = 'rebind.example';
 
 async function serve(handler: (sock: net.Socket) => void): Promise<{ server: net.Server; proxy: ParsedProxy }> {
@@ -46,7 +46,7 @@ describe('IP pinning across upstream protocols', () => {
       });
       const { sock } = await dial(proxy, TARGET, 443, 2000);
       sock.destroy();
-      assert.match(seen, /^CONNECT 198\.51\.100\.42:443 HTTP\/1\.1\r\n/);
+      assert.match(seen, /^CONNECT 93\.184\.216\.34:443 HTTP\/1\.1\r\n/);
       assert.doesNotMatch(seen, /rebind\.example/);
       assert.equal(lookups, 1);
     } finally {
@@ -90,7 +90,7 @@ describe('IP pinning across upstream protocols', () => {
       t.mock.method(dns.promises, 'lookup', async () => [{ address: PUBLIC_IP, family: 4 }]);
       const { sock } = await dial(socks, TARGET, 443, 2000);
       sock.destroy();
-      assert.deepEqual(connectRequest, Buffer.from([5, 1, 0, 1, 198, 51, 100, 42, 1, 187]));
+      assert.deepEqual(connectRequest, Buffer.from([5, 1, 0, 1, 93, 184, 216, 34, 1, 187]));
     } finally {
       await close(server);
     }
@@ -133,7 +133,7 @@ describe('IP pinning across upstream protocols', () => {
       assert.equal(lookups, 1);
       assert.equal(attempted, 1);
       assert.equal(failures, 1);
-      assert.match(observed, /^CONNECT 198\.51\.100\.42:443/);
+      assert.match(observed, /^CONNECT 93\.184\.216\.34:443/);
     } finally {
       await Promise.all([close(bad.server), close(good.server)]);
     }

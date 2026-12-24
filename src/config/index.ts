@@ -19,6 +19,21 @@ export function isLoopbackHost(host: string): boolean {
   return h.toLowerCase() === 'localhost' || h === '::1' || (net.isIPv4(h) && h.startsWith('127.'));
 }
 
+export function allowsOpenProxy(env: NodeJS.ProcessEnv = process.env): boolean {
+  return /^(1|true|yes)$/i.test(env.WINNOW_ALLOW_OPEN_PROXY?.trim() ?? '');
+}
+
+/** Fail closed: a non-loopback bind exposes an unauthenticated proxy.
+ * WINNOW_TOKEN protects the dashboard/API only, never proxy traffic, so it
+ * does not substitute for the explicit open-proxy opt-in. */
+export function assertBindAllowed(host: string, env: NodeJS.ProcessEnv = process.env): void {
+  if (isLoopbackHost(host) || allowsOpenProxy(env)) return;
+  throw new Error(
+    `Refusing to bind non-loopback host ${host}: proxy traffic is not authenticated (WINNOW_TOKEN protects only the dashboard/API). ` +
+      'Set WINNOW_ALLOW_OPEN_PROXY=1 to explicitly allow an open proxy on this interface, or bind a loopback host.',
+  );
+}
+
 // Config resolution path: WINNOW_CONFIG env > --config cli flag (set in index.ts) > default.
 // Default respects WINNOW_DATA_DIR / DATA_DIR / cwd.
 export function resolveDataDir(): string {

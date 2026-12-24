@@ -9,6 +9,11 @@ describe('special-use and translated targets', () => {
       '198.18.0.0',
       '198.19.255.255',
       '192.0.0.1',
+      '224.0.0.1',
+      '239.255.255.255',
+      '192.0.2.1',
+      '198.51.100.42',
+      '203.0.113.1',
       '240.0.0.0',
       '255.255.255.255',
       'fc00::1',
@@ -19,7 +24,18 @@ describe('special-use and translated targets', () => {
     ]) {
       assert.equal(isBlockedTarget(host), true, host);
     }
-    for (const host of ['198.17.255.255', '198.20.0.0', '192.0.1.1', '239.255.255.255', 'fec0::1', '2606:4700:4700::1111', '8.8.8.8']) {
+    for (const host of [
+      '198.17.255.255',
+      '198.20.0.0',
+      '192.0.1.1',
+      '192.0.3.1',
+      '198.51.101.1',
+      '203.0.114.1',
+      '223.255.255.255',
+      'fec0::1',
+      '2606:4700:4700::1111',
+      '8.8.8.8',
+    ]) {
       assert.equal(isBlockedTarget(host), false, host);
     }
   });
@@ -148,17 +164,17 @@ describe('resolveTargetAddress — DNS rebinding boundary', () => {
     t.mock.method(dns.promises, 'lookup', async () => {
       queries++;
       return [
-        { address: '198.51.100.42', family: 4 },
+        { address: '93.184.216.34', family: 4 },
         { address: '2001:4860:4860::8888', family: 6 },
       ];
     });
-    assert.equal(await resolveTargetAddress('public.example'), '198.51.100.42');
+    assert.equal(await resolveTargetAddress('public.example'), '93.184.216.34');
     assert.equal(queries, 1);
   });
 
   it('rejects an entire DNS answer set containing even one private address', async (t) => {
     t.mock.method(dns.promises, 'lookup', async () => [
-      { address: '198.51.100.42', family: 4 },
+      { address: '93.184.216.34', family: 4 },
       { address: '127.0.0.1', family: 4 },
     ]);
     await assert.rejects(resolveTargetAddress('rebind.example'), /blocked by SSRF/);
@@ -179,7 +195,7 @@ describe('resolveTargetAddress — DNS rebinding boundary', () => {
   });
 
   it('does not query DNS for literal IPs or denied hostnames', async (t) => {
-    const lookup = t.mock.method(dns.promises, 'lookup', async () => [{ address: '198.51.100.42', family: 4 }]);
+    const lookup = t.mock.method(dns.promises, 'lookup', async () => [{ address: '93.184.216.34', family: 4 }]);
     assert.equal(await resolveTargetAddress('8.8.8.8'), '8.8.8.8');
     assert.equal(await resolveTargetAddress('[2001:4860:4860::8888]'), '2001:4860:4860::8888');
     await assert.rejects(resolveTargetAddress('metadata.google.internal'), /blocked by SSRF/);
