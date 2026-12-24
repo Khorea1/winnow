@@ -229,6 +229,8 @@ If upgrading from the previous `rotator` service, set `WINNOW_DATA_VOLUME` to th
 
 Loaded from `config.json` (path overridden by `WINNOW_CONFIG` env or `--config` CLI flag), with priority **CLI flag > env var > file > built-in defaults**. See `config.example.json` for the full template.
 
+Environment overrides: `WINNOW_PORT` (or `PORT`) sets `port`, `WINNOW_PROXY_FILE` (or `PROXY_FILE`) sets `proxyFile`, and `WINNOW_VALIDATION_MODE` sets the validation mode when no CLI flag is given. `WINNOW_DATA_DIR` (or `DATA_DIR`) moves the data directory that holds `config.json` and the proxy file.
+
 ### Core
 
 | Field | Default | Description |
@@ -242,6 +244,9 @@ Loaded from `config.json` (path overridden by `WINNOW_CONFIG` env or `--config` 
 | `healthCheckInterval` | `15000` | Interval between health check ticks (ms). Set to `false` to disable periodic checks entirely. |
 | `healthCheckCount` | `10` | Proxies to test per tick. Lower = less burst, higher = faster pool coverage. |
 | `healthCheckParallel` | `true` | `true` = fire all checks concurrently (current behavior), `false` = serialize them 1-by-1 to avoid burst TCP connections. |
+| `sessionAffinityMs` | `300000` | Stick to the same proxy per target for this long (ms); `0` disables affinity |
+| `preConnectJitterMs` | `0` | Random delay before dialing upstream (ms, opt-in); `0` disables jitter |
+| `maxConnections` | `1000` | Maximum concurrent client connections |
 
 ### Fatal/transient tuning
 

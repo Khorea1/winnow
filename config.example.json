@@ -3,7 +3,7 @@
   "proxyFile": "proxies.txt",
   "targets": [
     "httpbin.org:80",
-    "example.com:443"
+    "opencode.ai:443"
   ],
   "retries": 5,
   "maxErrors": 3,
@@ -33,5 +33,6 @@
   "healthCheckCount": 10,
   "healthCheckParallel": true,
   "sessionAffinityMs": 300000,
-  "preConnectJitterMs": 0
+  "preConnectJitterMs": 0,
+  "maxConnections": 1000
 }
