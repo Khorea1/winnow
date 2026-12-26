@@ -59,6 +59,45 @@ describe('parseResponseHeaders', () => {
     assert.throws(() => parseResponseHeaders(oversized), /too large/i);
   });
 
+  it('throws on oversized header block even when terminated', () => {
+    const prefix = 'HTTP/1.1 200 OK\r\nX-Pad: ';
+    const pad = MAX_RESPONSE_HEADER_BYTES - prefix.length - 4 + 1; // header block = cap + 1
+    const buf = Buffer.from(`${prefix}${'A'.repeat(pad)}\r\n\r\nbody`);
+    assert.throws(() => parseResponseHeaders(buf), /too large/i);
+  });
+
+  it('accepts a header block exactly at the cap', () => {
+    const prefix = 'HTTP/1.1 200 OK\r\nX-Pad: ';
+    const pad = MAX_RESPONSE_HEADER_BYTES - prefix.length - 4; // header block = cap
+    const buf = Buffer.from(`${prefix}${'A'.repeat(pad)}\r\n\r\nbody`);
+    const res = parseResponseHeaders(buf);
+    assert.ok(res);
+    assert.equal(res!.statusCode, 200);
+    assert.deepEqual(res!.body, Buffer.from('body'));
+  });
+
+  it('throws when a 100 interim precedes an oversized incomplete final header block', () => {
+    // Regression: the interim terminator used to disable the size guard, so
+    // the caller accumulated an unbounded buffer waiting for the final block.
+    const buf = Buffer.concat([Buffer.from('HTTP/1.1 100 Continue\r\n\r\n'), Buffer.alloc(MAX_RESPONSE_HEADER_BYTES + 1, 0x41)]);
+    assert.throws(() => parseResponseHeaders(buf), /too large/i);
+  });
+
+  it('throws on repeated 100 interims exceeding the cap without a final response', () => {
+    const buf = Buffer.from('HTTP/1.1 100 Continue\r\n\r\n'.repeat(2000));
+    assert.ok(buf.length > MAX_RESPONSE_HEADER_BYTES);
+    assert.throws(() => parseResponseHeaders(buf), /too large/i);
+  });
+
+  it('accepts small headers with a body larger than the cap in the same buffer', () => {
+    const body = Buffer.alloc(MAX_RESPONSE_HEADER_BYTES * 2, 0x42);
+    const buf = Buffer.concat([Buffer.from('HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n'), body]);
+    const res = parseResponseHeaders(buf);
+    assert.ok(res);
+    assert.equal(res!.statusCode, 200);
+    assert.equal(res!.body.length, body.length);
+  });
+
   it('strips hop-by-hop headers from output', () => {
     const buf = Buffer.from(
       'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nTransfer-Encoding: chunked\r\nContent-Length: 4\r\n\r\nbody',
