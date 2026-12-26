@@ -25,8 +25,10 @@ export const STRIPPED_REQUEST_HEADERS: Record<string, true> = {
   ...HOP_BY_HOP,
 };
 
-// Maximum acceptable size for upstream response headers (prevents unbounded
-// memory growth if the upstream sends data without a \r\n\r\n terminator).
+// Maximum acceptable size for upstream response headers, including any
+// 100-continue interim blocks preceding the final one. Caps the buffer the
+// caller accumulates while waiting for a complete header block, whether or
+// not a \r\n\r\n terminator has arrived.
 export const MAX_RESPONSE_HEADER_BYTES = 32768;
 
 export interface ParsedResponse {
@@ -47,8 +49,10 @@ export interface ParsedResponse {
  * to parse until a non-100 response is found.
  *
  * Returns `null` when the header block is not yet complete.
- * Throws when the accumulated buffer exceeds `MAX_RESPONSE_HEADER_BYTES`
- * without finding a header terminator.
+ * Throws when the header bytes (interim blocks plus the final block, or
+ * everything accumulated so far while incomplete) exceed
+ * `MAX_RESPONSE_HEADER_BYTES`. Body bytes after the final terminator do
+ * not count against the cap.
  */
 export function parseResponseHeaders(buf: Buffer): ParsedResponse | null {
   const idx = buf.indexOf('\r\n\r\n');
@@ -69,7 +73,13 @@ export function parseResponseHeaders(buf: Buffer): ParsedResponse | null {
   while (statusCode === 100 && rest.length > 0) {
     const nextIdx = rest.indexOf('\r\n\r\n');
     if (nextIdx === -1) {
-      // More data needed to parse past the 100 response
+      // More data needed to parse past the 100 response. Everything buffered
+      // so far is interim/incomplete header bytes, so the cap applies to the
+      // whole buffer — otherwise a 100 prefix disables the size guard and
+      // the caller accumulates without bound.
+      if (buf.length > MAX_RESPONSE_HEADER_BYTES) {
+        throw new Error('upstream response header too large');
+      }
       return null;
     }
     headerStr = rest.slice(0, nextIdx).toString();
@@ -80,7 +90,17 @@ export function parseResponseHeaders(buf: Buffer): ParsedResponse | null {
   }
 
   if (statusCode === 100 && rest.length === 0) {
+    // Repeated interims with no final response yet: same whole-buffer cap.
+    if (buf.length > MAX_RESPONSE_HEADER_BYTES) {
+      throw new Error('upstream response header too large');
+    }
     return null;
+  }
+
+  // The cap covers the header bytes themselves (interims + final block),
+  // terminated or not; body bytes sharing the buffer are exempt.
+  if (buf.length - rest.length > MAX_RESPONSE_HEADER_BYTES) {
+    throw new Error('upstream response header too large');
   }
 
   // Extract Connection header values to also strip those headers
