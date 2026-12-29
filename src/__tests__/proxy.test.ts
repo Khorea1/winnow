@@ -742,6 +742,36 @@ describe('proxy server', () => {
       const { status } = await connectCheck(proxyPort, '10.0.0.1', 80);
       assert.match(status, /403/);
     });
+
+    it('refuses alternative loopback hostname forms at the CONNECT and HTTP handlers', { timeout: 5000 }, async () => {
+      // This file runs with WINNOW_ALLOW_PRIVATE_UPSTREAMS=1: allowing
+      // private upstreams must not weaken target refusal. No upstream is
+      // configured here, so a 403 proves SSRF refusal before dialing
+      // (anything that slipped through would fail as 502 instead).
+      for (const host of ['0x7f000001', '2130706433', '0177.0.0.1', '[0:0:0:0:0:ffff:127.0.0.1]']) {
+        const connect = await connectCheck(proxyPort, host, 9999);
+        assert.match(connect.status, /403/, `CONNECT ${host}`);
+        const httpStatus = await new Promise<string>((resolve) => {
+          const sock = net.connect(proxyPort, '127.0.0.1', () => {
+            sock.write(`GET http://${host}:9999/ HTTP/1.1\r\nHost: ${host}\r\n\r\n`);
+          });
+          let response = '';
+          sock.on('data', (data: Buffer) => {
+            response += data.toString();
+            const headEnd = response.indexOf('\r\n');
+            if (headEnd !== -1) {
+              sock.destroy();
+              resolve(response.slice(0, headEnd));
+            }
+          });
+          sock.on('error', () => resolve('error'));
+          sock.on('end', () => {
+            if (!response) resolve('closed');
+          });
+        });
+        assert.match(httpStatus, /403/, `GET http://${host}/`);
+      }
+    });
   });
 
   // ── Proxy retry/fallback ──────────────────────────────────

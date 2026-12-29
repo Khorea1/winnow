@@ -136,6 +136,20 @@ describe('isBlockedTarget — IPv4-mapped IPv6 (SSRF bypass vectors)', () => {
   });
 });
 
+describe('isBlockedTarget — alternative IPv4 spellings', () => {
+  it('blocks inet_aton-style loopback spellings', () => {
+    for (const host of ['0x7f000001', '2130706433', '0177.0.0.1', '0x7f.1', '127.1', '0177.0.0.1.', '[0:0:0:0:0:ffff:127.0.0.1]']) {
+      assert.equal(isBlockedTarget(host), true, host);
+    }
+  });
+
+  it('does not block alternative spellings of public addresses', () => {
+    for (const host of ['0x08080808', '134744072', '010.0.0.1']) {
+      assert.equal(isBlockedTarget(host), false, host);
+    }
+  });
+});
+
 describe('isBlockedTarget — hostnames', () => {
   it('does not block example.com (normal hostname)', () => {
     assert.equal(isBlockedTarget('example.com'), false);

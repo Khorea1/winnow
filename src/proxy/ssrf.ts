@@ -42,6 +42,31 @@ function normalizeIPv6(host: string): string {
   return result.join(':');
 }
 
+/** Decode inet_aton-style IPv4 spellings (`0x7f000001`, `2130706433`,
+ * `0177.0.0.1`, `127.1`) to a dotted quad, or return null when the host is
+ * not such a spelling. Resolvers and URL parsers accept these forms, so the
+ * guard must judge the decoded address instead of the spelling — without
+ * depending on the platform resolver parsing them the same way. */
+function decodeAlternativeIPv4(host: string): string | null {
+  const trimmed = host.endsWith('.') ? host.slice(0, -1) : host;
+  const parts = trimmed.split('.');
+  if (parts.length > 4) return null;
+  const values: number[] = [];
+  for (const part of parts) {
+    let value: number;
+    if (/^0x[0-9a-f]+$/i.test(part)) value = parseInt(part, 16);
+    else if (/^0[0-7]+$/.test(part)) value = parseInt(part, 8);
+    else if (/^(0|[1-9]\d*)$/.test(part)) value = parseInt(part, 10);
+    else return null;
+    values.push(value);
+  }
+  const lastLimit = 256 ** (5 - values.length);
+  if (values.slice(0, -1).some((value) => value > 255) || values[values.length - 1]! >= lastLimit) return null;
+  let total = values[values.length - 1]!;
+  for (let i = 0; i < values.length - 1; i++) total += values[i]! * 256 ** (3 - i);
+  return [24, 16, 8, 0].map((shift) => Math.floor(total / 2 ** shift) % 256).join('.');
+}
+
 export function isBlockedTarget(host: string): boolean {
   // Remove brackets from IPv6 URL hostnames and strip any zone ID.
   const unbracketedHost = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
@@ -53,6 +78,8 @@ export function isBlockedTarget(host: string): boolean {
     return true;
   if (lower.endsWith('.local') || lower.endsWith('.internal')) return true;
 
+  const alternativeIPv4 = decodeAlternativeIPv4(cleanHost);
+  if (alternativeIPv4 && alternativeIPv4 !== cleanHost) return isBlockedTarget(alternativeIPv4);
   // IPv4 checks
   const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(cleanHost);
   if (m) {
@@ -106,16 +133,55 @@ export function isBlockedTarget(host: string): boolean {
   return false;
 }
 
+async function lookupAddresses(host: string): Promise<dns.LookupAddress[]> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const lookupPromise = dns.promises.lookup(host, { all: true });
+    const timeoutPromise = new Promise<dns.LookupAddress[]>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('DNS lookup timed out')), 1000);
+      timer.unref?.();
+    });
+    const addresses = await Promise.race([lookupPromise, timeoutPromise]);
+    if (!addresses.length || addresses.some((entry) => !net.isIP(entry.address))) throw new Error('invalid DNS answer');
+    return addresses;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/** Resolve an upstream hostname to the single address the TCP connection
+ * will use. `WINNOW_ALLOW_PRIVATE_UPSTREAMS` relaxes only which address
+ * ranges are allowed; it never disables pinning. Handing the hostname to
+ * `net.connect` would re-resolve it at connect time, reopening the
+ * DNS-rebinding window between approval and connection. */
 export async function resolveUpstreamAddress(host: string): Promise<string> {
   const cleanHost = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
-  if (/^(1|true|yes)$/i.test(process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS ?? '')) return cleanHost;
-  try {
-    return await resolveTargetAddress(cleanHost);
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('blocked by SSRF')) {
-      throw new Error(`upstream blocked by SSRF rules: ${host}; set WINNOW_ALLOW_PRIVATE_UPSTREAMS=1 to allow private upstreams`, { cause: error });
+  if (!/^(1|true|yes)$/i.test(process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS ?? '')) {
+    try {
+      return await resolveTargetAddress(cleanHost);
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('blocked by SSRF')) {
+        throw new Error(`upstream blocked by SSRF rules: ${host}; set WINNOW_ALLOW_PRIVATE_UPSTREAMS=1 to allow private upstreams`, { cause: error });
+      }
+      throw error;
     }
-    throw error;
+  }
+  // A literal address (optionally zone-scoped) is already pinned.
+  const zoneIdx = cleanHost.indexOf('%');
+  const literalHost = zoneIdx !== -1 ? cleanHost.slice(0, zoneIdx) : cleanHost;
+  if (net.isIP(literalHost)) return cleanHost;
+  try {
+    const addresses = await lookupAddresses(cleanHost);
+    return addresses[0]!.address;
+  } catch (error) {
+    logger.warn({ host, error: error instanceof Error ? error.message : String(error) }, 'upstream DNS resolution failed');
+    const wrapped = new Error(`upstream DNS resolution failed: ${host}`, { cause: error });
+    // Preserve the resolver code (e.g. ENOTFOUND): health classification
+    // treats upstream DNS failure as fatal, as it did when net.connect
+    // performed the lookup.
+    const code = error instanceof Error && 'code' in error ? (error as { code?: unknown }).code : undefined;
+    if (typeof code === 'string') Object.assign(wrapped, { code });
+    throw wrapped;
   }
 }
 
@@ -125,22 +191,13 @@ export async function resolveTargetAddress(host: string): Promise<string> {
   const cleanHost = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
   if (isBlockedTarget(cleanHost) || cleanHost.includes('%')) throw new Error(`target blocked by SSRF rules: ${host}`);
   if (net.isIP(cleanHost)) return cleanHost;
-  let timer: NodeJS.Timeout | undefined;
   try {
-    const lookupPromise = dns.promises.lookup(cleanHost, { all: true });
-    const timeoutPromise = new Promise<dns.LookupAddress[]>((_, reject) => {
-      timer = setTimeout(() => reject(new Error('DNS lookup timed out')), 1000);
-      timer.unref?.();
-    });
-    const addresses = await Promise.race([lookupPromise, timeoutPromise]);
-    if (!addresses.length || addresses.some((entry) => !net.isIP(entry.address))) throw new Error('invalid DNS answer');
+    const addresses = await lookupAddresses(cleanHost);
     if (addresses.some((entry) => isBlockedTarget(entry.address))) throw new Error(`target blocked by SSRF rules: ${host}`);
     return addresses[0]!.address;
   } catch (e) {
     if (e instanceof Error && e.message.includes('blocked by SSRF')) throw e;
     logger.warn({ host, error: e instanceof Error ? e.message : String(e) }, 'target DNS resolution failed');
     throw new Error(`target DNS resolution failed: ${host}`, { cause: e });
-  } finally {
-    if (timer) clearTimeout(timer);
   }
 }

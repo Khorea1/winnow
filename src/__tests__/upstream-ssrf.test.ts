@@ -3,6 +3,7 @@ import dns from 'node:dns';
 import net from 'node:net';
 import { it } from 'node:test';
 import { dial, parseLine } from '../proxy/dial.js';
+import { resolveUpstreamAddress } from '../proxy/ssrf.js';
 import { tcpCheck } from '../validator/checks/tcp.js';
 
 it('blocks private upstreams before connecting and permits explicit opt-in', async (t) => {
@@ -81,4 +82,63 @@ it('rejects mixed DNS answers and pins approved upstream addresses for dial and 
   await tcpCheck('upstream.example', port, 1000);
   assert.deepEqual(seen, ['8.8.8.8', '8.8.8.8', '8.8.8.8']);
   assert.equal(queries, 5);
+});
+
+it('pins the resolved upstream address even when private upstreams are allowed', async (t) => {
+  const previous = process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS;
+  process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS = '1';
+  t.after(() => {
+    if (previous === undefined) delete process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS;
+    else process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS = previous;
+  });
+  const server = net.createServer((socket) => {
+    socket.on('data', () => socket.end('HTTP/1.1 200 Connection Established\r\n\r\n'));
+    socket.on('error', () => {});
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const port = (server.address() as net.AddressInfo).port;
+  const proxy = parseLine(`http://upstream.example:${port}`)!;
+  let queries = 0;
+  t.mock.method(dns.promises, 'lookup', async () => {
+    queries++;
+    return [
+      { address: '192.168.1.50', family: 4 },
+      { address: '10.0.0.9', family: 4 },
+    ];
+  });
+  const connect = net.connect.bind(net);
+  const seen: string[] = [];
+  t.mock.method(net, 'connect', ((p: number, host: string) => {
+    seen.push(host);
+    return connect(p, '127.0.0.1');
+  }) as typeof net.connect);
+  const { sock } = await dial(proxy, '8.8.4.4', 443, 1000);
+  sock.destroy();
+  const forward = await dial(proxy, '8.8.4.4', 80, 1000, 'forward');
+  forward.sock.destroy();
+  await tcpCheck('upstream.example', port, 1000);
+  // The opt-in relaxes the allowed range only: every connection must go to
+  // the first address of the single DNS snapshot, never to the hostname
+  // (which net.connect would re-resolve, reopening DNS rebinding).
+  assert.deepEqual(seen, ['192.168.1.50', '192.168.1.50', '192.168.1.50']);
+  assert.equal(queries, 3);
+});
+
+it('fails closed with the resolver code when an allowed private upstream does not resolve', async (t) => {
+  const previous = process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS;
+  process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS = '1';
+  t.after(() => {
+    if (previous === undefined) delete process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS;
+    else process.env.WINNOW_ALLOW_PRIVATE_UPSTREAMS = previous;
+  });
+  t.mock.method(dns.promises, 'lookup', async () => {
+    throw Object.assign(new Error('getaddrinfo ENOTFOUND upstream.example'), { code: 'ENOTFOUND' });
+  });
+  await assert.rejects(resolveUpstreamAddress('upstream.example'), (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /upstream DNS resolution failed/);
+    assert.equal((error as { code?: unknown }).code, 'ENOTFOUND');
+    return true;
+  });
 });
