@@ -231,6 +231,10 @@ Loaded from `config.json` (path overridden by `WINNOW_CONFIG` env or `--config` 
 
 Environment overrides: `WINNOW_PORT` (or `PORT`) sets `port`, `WINNOW_PROXY_FILE` (or `PROXY_FILE`) sets `proxyFile`, and `WINNOW_VALIDATION_MODE` sets the validation mode when no CLI flag is given. `WINNOW_DATA_DIR` (or `DATA_DIR`) moves the data directory that holds `config.json` and the proxy file.
 
+`LOG_LEVEL` sets the logging level to `debug`, `info`, `warn`, or `error` (case-insensitive). It defaults to `info`; an invalid non-empty value falls back to `info` with a warning.
+
+`WINNOW_CORS_ORIGIN`, when non-empty, sets the `Access-Control-Allow-Origin` header on successful SSE responses at `/events`. When unset or empty, no CORS header is sent.
+
 ### Core
 
 | Field | Default | Description |

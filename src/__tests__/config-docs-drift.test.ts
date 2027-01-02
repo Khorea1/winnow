@@ -4,11 +4,8 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { DEFAULTS } from '../config/index.js';
 
-// Drift guard: the README configuration tables, config.example.json and
-// the environment overrides must cover exactly what the code accepts.
-// A new config key or env var that is not documented fails here instead
-// of silently drifting (sessionAffinityMs/preConnectJitterMs/
-// maxConnections and the PORT/PROXY_FILE aliases were missing).
+// Drift guard: the README and config.example.json must cover the config keys
+// and environment variables used throughout src, excluding tests.
 const root = path.resolve(import.meta.dirname, '../..');
 const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
 
@@ -24,11 +21,20 @@ describe('config documentation drift', () => {
     assert.deepEqual(example, { ...DEFAULTS });
   });
 
-  it('documents every environment override read by config/startup', () => {
-    const sources = ['src/config/index.ts', 'src/index.ts'].map((file) => fs.readFileSync(path.join(root, file), 'utf8')).join('\n');
+  it('documents every environment variable used in src outside tests', () => {
+    const readSources = (dir: string): string[] =>
+      fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+        const file = path.join(dir, entry.name);
+        if (entry.isDirectory()) return entry.name === '__tests__' ? [] : readSources(file);
+        return entry.isFile() && entry.name.endsWith('.ts') ? [fs.readFileSync(file, 'utf8')] : [];
+      });
+    const sources = readSources(path.join(root, 'src')).join('\n');
     const names = new Set([...sources.matchAll(/(?:process\.env|env)\.([A-Z][A-Z0-9_]*)/g)].map((m) => m[1]));
+    // NODE_ENV is a standard Node runtime variable, not Winnow configuration.
+    const runtimeVariables: Record<string, true> = { NODE_ENV: true };
     assert.ok(names.size > 0);
     for (const name of names) {
+      if (Object.hasOwn(runtimeVariables, name!)) continue;
       assert.ok(readme.includes(name!), `README does not document env var ${name}`);
     }
   });
